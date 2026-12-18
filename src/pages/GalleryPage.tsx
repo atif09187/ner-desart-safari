@@ -1,17 +1,19 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { GalleryCategory } from '../config/image-config';
 import { LightboxGallery } from '../components/LightboxGallery';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
+import { useScrollReveal } from '../utils/scroll-reveal';
 
 const PAGE_SIZE = 12;
 
 export function GalleryPage() {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const { gallery } = useSiteData();
   const [category, setCategory] = useState<GalleryCategory>('all');
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+  const pageRef = useRef<HTMLDivElement>(null);
 
   const categories: { id: GalleryCategory; label: string }[] = [
     { id: 'all', label: t.galleryPage.categories.all },
@@ -34,8 +36,10 @@ export function GalleryPage() {
     setVisibleCount(PAGE_SIZE);
   };
 
+  useScrollReveal(pageRef, [category, visibleCount, language]);
+
   return (
-    <div className="bg-[#FAF7F2] pt-28 pb-24 overflow-x-hidden">
+    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24 overflow-x-clip">
       <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
         <nav aria-label="Breadcrumb" className="text-xs font-medium text-[#5D554B]">
           <Link to="/" className="hover:text-[#141210]">
@@ -48,14 +52,27 @@ export function GalleryPage() {
         </nav>
 
         <div className="mt-6 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+          <div className="max-w-xl">
+            <p
+              data-scroll-reveal
+              className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+            >
               {t.galleryPage.eyebrow}
             </p>
-            <h1 className="mt-2 font-display text-4xl sm:text-5xl font-semibold tracking-tight text-[#141210]">
+            <h1
+              data-scroll-reveal
+              data-reveal-delay="60"
+              className="reveal-3d mt-2 font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold leading-[1.18] tracking-tight text-[#141210]"
+            >
               {t.galleryPage.title}
             </h1>
-            <p className="mt-3 max-w-2xl text-base text-[#5D554B]">{t.galleryPage.subtitle}</p>
+            <p
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-3d mt-3 text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#5D554B]"
+            >
+              {t.galleryPage.subtitle}
+            </p>
           </div>
 
           <div

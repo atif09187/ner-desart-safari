@@ -1,9 +1,15 @@
 import { useEffect, RefObject } from 'react';
 
 /**
- * Lightweight IntersectionObserver hook for coordinated GPU-composited 3D scroll reveals.
- * Replays smoothly when scrolling downward after an element exits below the viewport during upward scroll.
- * Honors prefers-reduced-motion and avoids flickering or layout shifts.
+ * Bidirectional GPU-composited 3D scroll reveal & parallax hook.
+ *
+ * - Reveals elements smoothly on both downward and upward scrolling.
+ * - Uses two IntersectionObservers with a 64px hysteresis buffer on reset
+ *   to eliminate boundary flicker while replaying animations whenever an element
+ *   exits and re-enters the viewport.
+ * - Stamps `data-scroll-dir="up" | "down"` while offscreen so re-entry glides
+ *   naturally from the direction of travel.
+ * - Honors `prefers-reduced-motion` immediately with zero delay or motion.
  */
 export function useScrollReveal(
   containerRef?: RefObject<HTMLElement | null>,
@@ -12,7 +18,7 @@ export function useScrollReveal(
   useEffect(() => {
     const root: ParentNode = containerRef?.current || document;
     const targets = Array.from(root.querySelectorAll<HTMLElement>('[data-scroll-reveal]'));
-    if (targets.length === 0) return;
+    const parallaxTargets = Array.from(root.querySelectorAll<HTMLElement>('[data-parallax]'));
 
     const prefersReduced =
       typeof window !== 'undefined' &&
@@ -28,26 +34,23 @@ export function useScrollReveal(
       const explicitDelay = el.getAttribute('data-reveal-delay');
       if (explicitDelay) {
         el.style.setProperty('--reveal-delay', `${explicitDelay}ms`);
+      } else {
+        el.style.removeProperty('--reveal-delay');
       }
       el.classList.add('is-visible');
     };
 
-    const resetElement = (el: HTMLElement) => {
-      el.classList.remove('is-visible');
-    };
-
-    const observer = new IntersectionObserver(
+    const revealObserver = new IntersectionObserver(
       (entries) => {
-        const vh = window.innerHeight || 800;
         entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
           const el = entry.target as HTMLElement;
-          if (entry.isIntersecting) {
-            revealElement(el);
-          } else if (entry.boundingClientRect.top >= vh * 0.94) {
-            // Reset only once the element exits below the viewport (upward scroll),
-            // so scrolling back down replays the entrance smoothly without threshold flicker.
-            resetElement(el);
+          if (!el.hasAttribute('data-scroll-dir')) {
+            const viewH = window.innerHeight || 800;
+            const enteredFromTop = entry.boundingClientRect.top < viewH * 0.25;
+            el.setAttribute('data-scroll-dir', enteredFromTop ? 'up' : 'down');
           }
+          revealElement(el);
         });
       },
       {
@@ -56,16 +59,37 @@ export function useScrollReveal(
       }
     );
 
+    const resetObserver = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) return;
+          const el = entry.target as HTMLElement;
+          const exitedTop = entry.boundingClientRect.bottom < 0;
+          el.setAttribute('data-scroll-dir', exitedTop ? 'up' : 'down');
+          el.classList.remove('is-visible');
+        });
+      },
+      {
+        rootMargin: '64px 0px 64px 0px',
+        threshold: 0,
+      }
+    );
+
     const vh = window.innerHeight || 800;
     targets.forEach((el) => {
       const rect = el.getBoundingClientRect();
       if (rect.top < vh * 0.96 && rect.bottom > 0) {
+        el.setAttribute('data-scroll-dir', 'down');
         revealElement(el);
+      } else if (rect.bottom <= 0) {
+        el.setAttribute('data-scroll-dir', 'up');
+      } else {
+        el.setAttribute('data-scroll-dir', 'down');
       }
-      observer.observe(el);
+      revealObserver.observe(el);
+      resetObserver.observe(el);
     });
 
-    const parallaxTargets = Array.from(root.querySelectorAll<HTMLElement>('[data-parallax]'));
     let rafId = 0;
 
     const updateParallax = () => {
@@ -73,7 +97,7 @@ export function useScrollReveal(
       const viewH = window.innerHeight || 800;
       for (const el of parallaxTargets) {
         const rect = el.getBoundingClientRect();
-        if (rect.bottom < -100 || rect.top > viewH + 100) continue;
+        if (rect.bottom < -120 || rect.top > viewH + 120) continue;
         const speed = Number(el.getAttribute('data-parallax')) || 14;
         const progress = (rect.top + rect.height / 2 - viewH / 2) / viewH;
         const offset = Math.max(-speed, Math.min(speed, -progress * speed));
@@ -92,7 +116,8 @@ export function useScrollReveal(
     }
 
     return () => {
-      observer.disconnect();
+      revealObserver.disconnect();
+      resetObserver.disconnect();
       if (parallaxTargets.length > 0) {
         window.removeEventListener('scroll', onScroll);
       }

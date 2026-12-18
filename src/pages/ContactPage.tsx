@@ -1,74 +1,132 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Mail, MapPin, Phone, Clock, CheckCircle2 } from 'lucide-react';
+import { Mail, MapPin, Phone, Clock, CheckCircle2, Send } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
+import { useScrollReveal } from '../utils/scroll-reveal';
+import { SupportInquiryRecord } from '../types/offers';
+
+function generateClientRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function formatInquiryTimestamp(isoString: string): string {
+  try {
+    return (
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Dubai',
+        year: 'numeric',
+        month: 'short',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).format(new Date(isoString)) + ' GST'
+    );
+  } catch {
+    return isoString;
+  }
+}
 
 export function ContactPage() {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const { siteSettings, buildWhatsAppUrl } = useSiteData();
-  const [name, setName] = useState('');
+  const pageRef = useRef<HTMLDivElement>(null);
+  const formLoadedAtRef = useRef<number>(Date.now());
+
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
   const [message, setMessage] = useState('');
+  const [websiteHoneypot, setWebsiteHoneypot] = useState('');
+  const [clientRequestId, setClientRequestId] = useState<string>(() => generateClientRequestId());
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [submitted, setSubmitted] = useState(false);
+  const [submittedInquiry, setSubmittedInquiry] = useState<SupportInquiryRecord | null>(null);
 
-  const inquiryWhatsAppUrl = buildWhatsAppUrl(
-    [
-      `Hello ${siteSettings.brandName},`,
-      '',
-      '*New Contact Inquiry*',
-      `• Name: ${name.trim()}`,
-      `• Email: ${email.trim()}`,
-      phone.trim() ? `• Phone / WhatsApp: ${phone.trim()}` : null,
-      `• Message: ${message.trim()}`,
-    ]
-      .filter(Boolean)
-      .join('\n')
-  );
-
-  const mailtoUrl = `mailto:${siteSettings.businessEmail}?subject=${encodeURIComponent(
-    `Safari Inquiry - ${name.trim()}`
-  )}&body=${encodeURIComponent(
-    `Name: ${name.trim()}\nEmail: ${email.trim()}\nPhone: ${phone.trim()}\n\n${message.trim()}`
-  )}`;
-
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (name.trim().length < 2) {
+    if (submitting) return;
+
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim();
+    const cleanMessage = message.trim();
+
+    if (websiteHoneypot.trim().length > 0) {
+      setError('Submission rejected.');
+      return;
+    }
+    if (cleanName.length < 2 || /<[^>]+>/.test(cleanName)) {
       setError(t.booking.step4.validationName);
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       setError(t.booking.step4.validationEmail);
       return;
     }
-    if (message.trim().length < 8) {
-      setError(t.contactPage.formSubtitle);
+    if (cleanMessage.length < 10) {
+      setError('Please write a message of at least 10 characters.');
       return;
     }
+    if (/<[^>]+>|https?:\/\/|www\./i.test(cleanMessage)) {
+      setError('Links and HTML markup are not permitted inside the inquiry message.');
+      return;
+    }
+
     setError('');
-    setSubmitted(true);
-    void fetch('/api/support-inquiries', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        source: 'contact',
-        customerName: name.trim(),
-        customerEmail: email.trim(),
-        customerPhone: phone.trim(),
-        topic: 'Contact Page Inquiry',
-        message: message.trim(),
-      }),
-    }).catch(() => {
-      // Keep UI responsive even offline
-    });
+    setSubmitting(true);
+
+    try {
+      const resp = await fetch('/api/support-inquiries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'contact',
+          customerName: cleanName,
+          customerEmail: cleanEmail,
+          message: cleanMessage,
+          website: websiteHoneypot,
+          formLoadedAt: formLoadedAtRef.current,
+          clientRequestId,
+        }),
+      });
+
+      const data = (await resp.json().catch(() => ({}))) as {
+        inquiry?: SupportInquiryRecord;
+        error?: string;
+      };
+
+      if (!resp.ok || !data.inquiry) {
+        setError(data.error || 'Unable to submit your inquiry right now. Please try again.');
+        return;
+      }
+
+      setSubmittedInquiry(data.inquiry);
+    } catch {
+      setError('Network error while submitting your inquiry. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
+  const handleStartNewInquiry = () => {
+    setSubmittedInquiry(null);
+    setFullName('');
+    setEmail('');
+    setMessage('');
+    setWebsiteHoneypot('');
+    setError('');
+    setClientRequestId(generateClientRequestId());
+    formLoadedAtRef.current = Date.now();
+  };
+
+  useScrollReveal(pageRef, [Boolean(submittedInquiry), language]);
+
   return (
-    <div className="bg-[#FAF7F2] pt-28 pb-24">
+    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24 overflow-x-clip">
       <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
         <nav aria-label="Breadcrumb" className="text-xs font-medium text-[#5D554B]">
           <Link to="/" className="hover:text-[#141210]">
@@ -81,14 +139,14 @@ export function ContactPage() {
         </nav>
 
         <div className="mt-6 grid grid-cols-1 gap-12 lg:grid-cols-12">
-          <div className="lg:col-span-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+          <div data-scroll-reveal className="reveal-left lg:col-span-5">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]">
               {t.contactPage.eyebrow}
             </p>
-            <h1 className="mt-2 font-display text-3xl sm:text-[2.45rem] font-semibold tracking-tight text-[#141210]">
+            <h1 className="mt-2 font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold leading-[1.18] tracking-tight text-[#141210]">
               {t.contactPage.title}
             </h1>
-            <p className="mt-4 text-base leading-relaxed text-[#5D554B]">
+            <p className="mt-4 max-w-md text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#5D554B]">
               {t.contactPage.subtitle}{' '}
               <Link to="/support" className="font-semibold text-[#B8531E] hover:underline">
                 {t.nav.support}
@@ -152,17 +210,31 @@ export function ContactPage() {
             </div>
           </div>
 
-          <div className="lg:col-span-7">
+          <div data-scroll-reveal data-reveal-delay="80" className="reveal-right lg:col-span-7">
             <div className="rounded-xl border border-[#D2C0A4] bg-white p-6 sm:p-8 shadow-sm">
-              {!submitted ? (
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#B8531E]">
+              {!submittedInquiry ? (
+                <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]">
                     {t.contactPage.formEyebrow}
                   </p>
-                  <h2 className="font-display text-2xl font-semibold text-[#141210]">
+                  <h2 className="font-display text-[1.25rem] sm:text-[1.5rem] font-medium leading-snug text-[#141210]">
                     {t.contactPage.formTitle}
                   </h2>
                   <p className="text-xs text-[#5D554B]">{t.contactPage.formSubtitle}</p>
+
+                  {/* Honeypot field for automated spam protection */}
+                  <div className="hidden" aria-hidden="true">
+                    <label htmlFor="ct-website">Website</label>
+                    <input
+                      id="ct-website"
+                      name="website"
+                      type="text"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      value={websiteHoneypot}
+                      onChange={(e) => setWebsiteHoneypot(e.target.value)}
+                    />
+                  </div>
 
                   <div>
                     <label htmlFor="ct-name" className="block text-xs font-semibold text-[#5D554B]">
@@ -170,41 +242,39 @@ export function ContactPage() {
                     </label>
                     <input
                       id="ct-name"
+                      name="fullName"
                       type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      required
+                      autoComplete="name"
+                      value={fullName}
+                      onChange={(e) => {
+                        setFullName(e.target.value);
+                        if (error) setError('');
+                      }}
                       placeholder={t.booking.step4.fullNamePlaceholder}
-                      className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm min-h-[44px]"
+                      className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210] min-h-[44px]"
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="ct-email" className="block text-xs font-semibold text-[#5D554B]">
-                        {t.contactPage.emailFieldLabel} *
-                      </label>
-                      <input
-                        id="ct-email"
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder={t.booking.step4.emailPlaceholder}
-                        className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm min-h-[44px]"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="ct-phone" className="block text-xs font-semibold text-[#5D554B]">
-                        {t.contactPage.phoneFieldLabel}
-                      </label>
-                      <input
-                        id="ct-phone"
-                        type="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder={siteSettings.phoneDisplay}
-                        className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm min-h-[44px]"
-                      />
-                    </div>
+                  <div>
+                    <label htmlFor="ct-email" className="block text-xs font-semibold text-[#5D554B]">
+                      {t.contactPage.emailFieldLabel} *
+                    </label>
+                    <input
+                      id="ct-email"
+                      name="email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      dir="ltr"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (error) setError('');
+                      }}
+                      placeholder={t.booking.step4.emailPlaceholder}
+                      className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210] min-h-[44px]"
+                    />
                   </div>
 
                   <div>
@@ -213,11 +283,16 @@ export function ContactPage() {
                     </label>
                     <textarea
                       id="ct-msg"
+                      name="message"
                       rows={5}
+                      required
                       value={message}
-                      onChange={(e) => setMessage(e.target.value)}
+                      onChange={(e) => {
+                        setMessage(e.target.value);
+                        if (error) setError('');
+                      }}
                       placeholder={t.booking.step4.specialRequestsPlaceholder}
-                      className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm"
+                      className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
                     />
                   </div>
 
@@ -227,55 +302,75 @@ export function ContactPage() {
                     </p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <div className="pt-1">
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#116B3C] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0C502C] cursor-pointer min-h-[44px]"
+                      disabled={submitting}
+                      className="btn-tactile inline-flex items-center justify-center gap-2 rounded-lg bg-[#B8531E] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#943F13] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed min-h-[44px]"
                     >
-                      <WhatsAppIcon className="h-4 w-4" />
-                      <span>{t.contactPage.sendWhatsappButton}</span>
+                      <Send className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {submitting
+                          ? t.contactPage.submittingInquiryButton
+                          : t.contactPage.submitInquiryButton}
+                      </span>
                     </button>
-                    <a
-                      href={mailtoUrl}
-                      className="inline-flex items-center gap-2 rounded-lg border border-[#D2C0A4] bg-white px-5 py-3 text-sm font-semibold text-[#141210] hover:bg-[#F2ECE1] min-h-[44px]"
-                    >
-                      <Mail className="h-4 w-4 text-[#B8531E]" aria-hidden="true" />
-                      <span>{t.contactPage.emailDirectButton}</span>
-                    </a>
                   </div>
                 </form>
               ) : (
-                <div className="py-6 space-y-4">
-                  <div className="flex items-center gap-2.5 text-[#116B3C]">
-                    <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
-                    <h2 className="font-display text-2xl font-semibold text-[#141210]">
-                      {t.contactPage.sentNotice}
-                    </h2>
+                <div className="py-4 space-y-5" role="status" aria-live="polite">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#116B3C]/12 text-[#116B3C]">
+                      <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#116B3C]">
+                        {t.contactPage.referenceLabel}
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-semibold text-[#141210] tabular-nums">
+                        {submittedInquiry.inquiryReference}
+                      </p>
+                    </div>
                   </div>
+
                   <p className="text-sm leading-relaxed text-[#5D554B]">
-                    {name} · {siteSettings.whatsappDisplay}
+                    {t.contactPage.sentNotice}
                   </p>
-                  <div className="flex flex-wrap gap-3 pt-2">
-                    <a
-                      href={inquiryWhatsAppUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#116B3C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#0C502C]"
-                    >
-                      <WhatsAppIcon className="h-4 w-4" />
-                      <span>{t.contactPage.sendWhatsappButton}</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSubmitted(false);
-                        setMessage('');
-                      }}
-                      className="rounded-lg border border-[#D2C0A4] px-4 py-2.5 text-xs font-semibold text-[#141210] cursor-pointer hover:bg-[#F2ECE1]"
-                    >
-                      {t.supportPage.clearChat}
-                    </button>
-                  </div>
+
+                  <dl className="grid grid-cols-1 gap-3 rounded-xl border border-[#E5DAC8] bg-[#FAF7F2] p-4 text-xs sm:grid-cols-2">
+                    <div>
+                      <dt className="font-semibold uppercase tracking-wider text-[#5D554B]">
+                        {t.contactPage.nameLabel}
+                      </dt>
+                      <dd className="mt-0.5 font-medium text-[#141210]">
+                        {submittedInquiry.customerName}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="font-semibold uppercase tracking-wider text-[#5D554B]">
+                        {t.contactPage.emailFieldLabel}
+                      </dt>
+                      <dd className="mt-0.5 font-medium text-[#141210] break-all">
+                        {submittedInquiry.customerEmail}
+                      </dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="font-semibold uppercase tracking-wider text-[#5D554B]">
+                        Submitted At
+                      </dt>
+                      <dd className="mt-0.5 font-medium text-[#141210] tabular-nums">
+                        {formatInquiryTimestamp(submittedInquiry.createdAt)}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <button
+                    type="button"
+                    onClick={handleStartNewInquiry}
+                    className="rounded-lg border border-[#D2C0A4] px-4 py-2.5 text-xs font-semibold text-[#141210] cursor-pointer hover:bg-[#F2ECE1] min-h-[40px]"
+                  >
+                    {t.supportPage.clearChat}
+                  </button>
                 </div>
               )}
             </div>

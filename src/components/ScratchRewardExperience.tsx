@@ -7,8 +7,6 @@ import {
   Copy,
   Gift,
   Sparkles,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { useSiteData } from '../context/SiteDataContext';
@@ -16,12 +14,6 @@ import {
   isScratchAutoPopupDismissed,
   markScratchAutoPopupDismissed,
 } from '../lib/visitor-session';
-import {
-  playRewardChime,
-  playScratchSound,
-  playSoftClick,
-  unlockAudioContext,
-} from '../utils/sound-effects';
 import { getInteractiveTiltHandlers } from '../utils/tilt3d';
 
 function formatCountdownMs(ms: number): string {
@@ -135,9 +127,6 @@ export function ScratchRewardExperience() {
     openScratchModal,
     closeScratchModal,
     revealScratchReward,
-    soundMuted,
-    effectiveSoundEnabled,
-    toggleSoundMuted,
   } = useSiteData();
 
   const isAdminRoute = pathname.startsWith('/admin');
@@ -293,7 +282,7 @@ export function ScratchRewardExperience() {
     ctx.fillText('24K GOLDEN SAFARI TICKET', w / 2, h / 2 - 20);
 
     ctx.fillStyle = 'rgba(255, 248, 214, 0.72)';
-    ctx.font = '800 17px "Sora", "Plus Jakarta Sans", sans-serif';
+    ctx.font = '700 16px "Sora", "Plus Jakarta Sans", sans-serif';
     ctx.fillText('SCRATCH TO REVEAL', w / 2 + 0.8, h / 2 + 7);
     ctx.fillStyle = '#1E1303';
     ctx.fillText('SCRATCH TO REVEAL', w / 2, h / 2 + 6);
@@ -330,10 +319,9 @@ export function ScratchRewardExperience() {
   const completeScratchTransition = useCallback(() => {
     setRevealedInView(true);
     setBurstActive(true);
-    playRewardChime(effectiveSoundEnabled);
     window.setTimeout(() => setFlipped3D(true), reducedMotion ? 0 : 40);
     window.setTimeout(() => setBurstActive(false), 1450);
-  }, [effectiveSoundEnabled, reducedMotion]);
+  }, [reducedMotion]);
 
   const calculateScratchedRatio = useCallback((): number => {
     const canvas = canvasRef.current;
@@ -395,8 +383,6 @@ export function ScratchRewardExperience() {
       }
       lastPointRef.current = { x, y };
 
-      playScratchSound(effectiveSoundEnabled);
-
       const ratio = calculateScratchedRatio();
       const pct = Math.min(100, Math.round((ratio / SCRATCH_AUTO_REVEAL_THRESHOLD) * 100));
       setScratchProgress(pct);
@@ -416,7 +402,6 @@ export function ScratchRewardExperience() {
     [
       calculateScratchedRatio,
       completeScratchTransition,
-      effectiveSoundEnabled,
       revealedInView,
       revealingPromiseActive,
       scratchClaim,
@@ -426,7 +411,6 @@ export function ScratchRewardExperience() {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (revealedInView) return;
-    unlockAudioContext();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     isDrawingRef.current = true;
     lastPointRef.current = null;
@@ -448,8 +432,6 @@ export function ScratchRewardExperience() {
   };
 
   const handleInstantReveal = async () => {
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
     if (scratchClaim) {
       completeScratchTransition();
       return;
@@ -461,7 +443,6 @@ export function ScratchRewardExperience() {
   };
 
   const handleDismissModal = () => {
-    playSoftClick(effectiveSoundEnabled);
     if (!scratchClaim) {
       markScratchAutoPopupDismissed();
     }
@@ -470,8 +451,6 @@ export function ScratchRewardExperience() {
 
   const handleCopyCode = async () => {
     if (!scratchClaim) return;
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
     try {
       await navigator.clipboard.writeText(scratchClaim.uniqueCode);
       setCopiedCode(true);
@@ -483,8 +462,6 @@ export function ScratchRewardExperience() {
 
   const handleBookNow = () => {
     if (!scratchClaim || isClaimExpired) return;
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
     closeScratchModal();
     navigate(`/booking?scratchCoupon=${encodeURIComponent(scratchClaim.uniqueCode)}`);
   };
@@ -507,11 +484,7 @@ export function ScratchRewardExperience() {
           {scratchClaim && !isClaimExpired ? (
             <button
               type="button"
-              onClick={() => {
-                unlockAudioContext();
-                playSoftClick(effectiveSoundEnabled);
-                openScratchModal();
-              }}
+              onClick={openScratchModal}
               className="btn-tactile golden-ticket-surface golden-shimmer-sweep relative overflow-hidden inline-flex items-center gap-2.5 rounded-xl border border-[#8E5D12]/65 px-3.5 py-2 text-start text-[#1E1405] shadow-xl cursor-pointer"
             >
               <Gift className="h-4 w-4 shrink-0 text-[#7C4A03]" aria-hidden="true" />
@@ -527,11 +500,7 @@ export function ScratchRewardExperience() {
           ) : (
             <button
               type="button"
-              onClick={() => {
-                unlockAudioContext();
-                playSoftClick(effectiveSoundEnabled);
-                openScratchModal();
-              }}
+              onClick={openScratchModal}
               className="btn-tactile golden-ticket-surface golden-shimmer-sweep relative overflow-hidden inline-flex items-center gap-2 rounded-xl border border-[#8E5D12]/65 px-3.5 py-2.5 text-xs font-semibold text-[#1E1405] shadow-xl cursor-pointer"
             >
               <Gift className="h-4 w-4 shrink-0 text-[#7C4A03]" aria-hidden="true" />
@@ -552,7 +521,7 @@ export function ScratchRewardExperience() {
           <div className="relative w-full max-w-[440px] overflow-hidden rounded-2xl border border-[#C68B3C]/70 bg-[#FAF7F2] text-[#141210] shadow-2xl">
             <GoldenParticleBurst active={burstActive} reduced={reducedMotion} />
 
-            {/* Dark Header Bar with Sound & Close */}
+            {/* Dark Header Bar */}
             <div className="flex items-center justify-between border-b border-white/10 bg-[#141210] px-4 py-3 text-white">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-[#E4B36C]" aria-hidden="true" />
@@ -561,36 +530,14 @@ export function ScratchRewardExperience() {
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {scratchSettings.soundEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      unlockAudioContext();
-                      toggleSoundMuted();
-                    }}
-                    aria-label={soundMuted ? 'Unmute scratch sound effects' : 'Mute scratch sound effects'}
-                    title={soundMuted ? 'Sound Muted — Click to Enable' : 'Sound On — Click to Mute'}
-                    className="inline-flex h-8 items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2 text-[11px] font-medium text-[#E7DED2] hover:bg-white/10 cursor-pointer"
-                  >
-                    {soundMuted ? (
-                      <VolumeX className="h-3.5 w-3.5 text-[#D2C0A4]" aria-hidden="true" />
-                    ) : (
-                      <Volume2 className="h-3.5 w-3.5 text-[#E4B36C]" aria-hidden="true" />
-                    )}
-                    <span className="hidden sm:inline">{soundMuted ? 'Muted' : 'Sound'}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleDismissModal}
-                  aria-label="Close"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#E7DED2] hover:bg-white/10 hover:text-white cursor-pointer"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleDismissModal}
+                aria-label="Close"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#E7DED2] hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
             </div>
 
             {/* Body */}
@@ -598,7 +545,7 @@ export function ScratchRewardExperience() {
               {!revealedInView ? (
                 <div className="space-y-4">
                   <div className="text-center">
-                    <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#141210]">
+                    <h2 className="font-display text-[20px] sm:text-[22px] font-medium tracking-tight text-[#141210]">
                       Scratch Your Golden Ticket
                     </h2>
                     <p className="mt-1 text-xs text-[#5D554B]">

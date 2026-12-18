@@ -1,0 +1,25 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="ddst-seal-light">
+      <circle cx="32" cy="32" r="26.5" />
+    </clipPath>
+  </defs>
+  <circle cx="32" cy="32" r="28" stroke="#E4B36C" stroke-opacity="0.78" stroke-width="1.5" />
+  <g clip-path="url(#ddst-seal-light)">
+    <circle cx="35" cy="22.5" r="8" fill="#E4B36C" />
+    <path
+      d="M4 42.5C13.5 30 22.5 27.5 31.5 33.5C38.5 38.2 46 38 60 29V62H4V42.5Z"
+      fill="#FAF7F2"
+    />
+    <path
+      d="M4 47.5C15.5 39.5 26 40 37.5 44.8C45.5 48.2 52.8 46.5 60 40.5V62H4V47.5Z"
+      fill="#B8531E"
+    />
+    <path
+      d="M8 40.5C15.5 32.5 23 30.8 30.5 35.2"
+      stroke="#E4B36C"
+      stroke-width="1.4"
+      stroke-linecap="round"
+    />
+  </g>
+</svg>

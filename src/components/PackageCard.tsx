@@ -203,14 +203,14 @@ export function PackageCard({ pkg, isCompared = false, onToggleCompare }: Packag
         <h3
           className={`${
             localizedPkg.subCategory ? 'mt-1' : 'mt-2.5'
-          } font-display text-xl sm:text-[1.3rem] font-semibold tracking-tight text-[#141210]`}
+          } font-display text-[1.0625rem] sm:text-[1.125rem] font-medium tracking-tight leading-snug text-[#141210]`}
         >
           <Link to={localizedPkg.routePath} className="hover:text-[#B8531E] transition-colors">
             {localizedPkg.name}
           </Link>
         </h3>
 
-        <p className="mt-2 text-sm leading-relaxed text-[#5D554B]">
+        <p className="mt-2 text-[14px] leading-relaxed text-[#5D554B]">
           {localizedPkg.shortDescription}
         </p>
 

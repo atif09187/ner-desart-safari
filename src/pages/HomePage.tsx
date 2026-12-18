@@ -28,7 +28,7 @@ import { useScrollReveal } from '../utils/scroll-reveal';
 
 export function HomePage() {
   const { language, t } = useLanguage();
-  const { packages, gallery, faqs, reviews, reviewStats, siteSettings } = useSiteData();
+  const { packages, gallery, faqs, featuredReviews, reviewStats, siteSettings } = useSiteData();
   const pageRef = useRef<HTMLDivElement>(null);
   const tiltHandlers = getInteractiveTiltHandlers(3.5);
   useScrollReveal(pageRef, [language]);
@@ -70,21 +70,37 @@ export function HomePage() {
       <TestimonialCarouselSection />
 
       {/* C. Safari Categories Showcase (4 Representative Categories) */}
-      <section className="py-20 sm:py-24 bg-[#FAF7F2]">
+      <section className="py-18 sm:py-22 bg-[#FAF7F2]">
         <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
-          <div data-scroll-reveal className="reveal-3d flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+          <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+            <div className="max-w-xl">
+              <p
+                data-scroll-reveal
+                className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+              >
                 {t.sections.featuredPackagesEyebrow}
               </p>
-              <h2 className="mt-2 font-display text-2xl sm:text-3xl lg:text-[2.45rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
+              <h2
+                data-scroll-reveal
+                data-reveal-delay="60"
+                className="reveal-3d mt-2 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210] [text-wrap:balance]"
+              >
                 {t.sections.featuredPackagesTitle}
               </h2>
+              <p
+                data-scroll-reveal
+                data-reveal-delay="120"
+                className="reveal-3d mt-2.5 text-[14px] sm:text-[15px] leading-relaxed text-[#5D554B]"
+              >
+                {t.packagesPage.subtitle}
+              </p>
             </div>
 
             <Link
               to="/packages"
-              className="inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13] whitespace-nowrap shrink-0"
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-right inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13] whitespace-nowrap shrink-0"
             >
               <span>{t.sections.viewAllPackages}</span>
               <ArrowRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
@@ -134,13 +150,13 @@ export function HomePage() {
                       {cat.eyebrow}
                     </p>
 
-                    <h3 className="mt-1 font-display text-xl sm:text-[1.28rem] font-semibold tracking-tight text-[#141210]">
+                    <h3 className="mt-1 font-display text-[1.0625rem] sm:text-[1.125rem] font-medium tracking-tight leading-snug text-[#141210]">
                       <Link to={cat.routePath} className="hover:text-[#B8531E] transition-colors">
                         {cat.title}
                       </Link>
                     </h3>
 
-                    <p className="mt-2 text-sm leading-relaxed text-[#5D554B]">{cat.description}</p>
+                    <p className="mt-2 text-[14px] leading-relaxed text-[#5D554B]">{cat.description}</p>
 
                     <ul className="mt-4 flex-1 space-y-1.5 border-t border-[#E5DAC8]/70 pt-3.5">
                       {cat.highlights.map((item) => (
@@ -198,18 +214,32 @@ export function HomePage() {
       </section>
 
       {/* D. Desert Experiences (8 Dedicated Activities) */}
-      <section className="border-y border-[#E5DAC8] bg-[#F2ECE1] py-20 sm:py-24">
+      <section className="border-y border-[#E5DAC8] bg-[#F2ECE1] py-18 sm:py-22">
         <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
-          <div data-scroll-reveal className="reveal-left max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+          <div className="max-w-xl">
+            <p
+              data-scroll-reveal
+              className="reveal-left text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+            >
               {t.sections.experiencesEyebrow}
             </p>
-            <h2 className="mt-2 font-display text-2xl sm:text-3xl lg:text-[2.45rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
+            <h2
+              data-scroll-reveal
+              data-reveal-delay="60"
+              className="reveal-left mt-2 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210] [text-wrap:balance]"
+            >
               {t.sections.experiencesTitle}
             </h2>
+            <p
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-left mt-2.5 text-[14px] sm:text-[15px] leading-relaxed text-[#5D554B]"
+            >
+              {t.hero.supporting}
+            </p>
           </div>
 
-          <div className="mt-12 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
             {EXPERIENCE_HIGHLIGHTS.map((rawExp, idx) => {
               const exp = getLocalizedExperienceHighlight(rawExp, language);
               return (
@@ -236,10 +266,10 @@ export function HomePage() {
                       <span className="text-xs font-semibold text-[#B8531E] tabular-nums">
                         {exp.indexLabel}.
                       </span>
-                      <h3 className="mt-1 font-display text-xl sm:text-[1.28rem] font-semibold text-[#141210] group-hover:text-[#B8531E] transition-colors">
+                      <h3 className="mt-1 font-display text-[1.0625rem] sm:text-[1.125rem] font-medium leading-snug text-[#141210] group-hover:text-[#B8531E] transition-colors">
                         {exp.title}
                       </h3>
-                      <p className="mt-2 flex-1 text-sm leading-relaxed text-[#5D554B]">
+                      <p className="mt-2 flex-1 text-[14px] leading-relaxed text-[#5D554B]">
                         {exp.description}
                       </p>
                       <span className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#141210] group-hover:text-[#B8531E]">
@@ -256,22 +286,35 @@ export function HomePage() {
       </section>
 
       {/* E. Why Choose Us */}
-      <section className="py-20 sm:py-24 bg-[#FAF7F2]">
+      <section className="py-18 sm:py-22 bg-[#FAF7F2]">
         <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-12">
-            <div data-scroll-reveal className="reveal-left lg:col-span-4">
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+            <div className="lg:col-span-4 max-w-md">
+              <p
+                data-scroll-reveal
+                className="reveal-left text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+              >
                 {t.sections.whyChooseEyebrow}
               </p>
-              <h2 className="mt-2 font-display text-2xl sm:text-[2.05rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
+              <h2
+                data-scroll-reveal
+                data-reveal-delay="60"
+                className="reveal-left mt-2 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210] [text-wrap:balance]"
+              >
                 {t.sections.whyChooseTitle}
               </h2>
-              <p className="mt-4 text-sm sm:text-base leading-relaxed text-[#5D554B]">
+              <p
+                data-scroll-reveal
+                data-reveal-delay="120"
+                className="reveal-left mt-3 text-[14px] sm:text-[15px] leading-relaxed text-[#5D554B]"
+              >
                 {t.about.subtitle}
               </p>
               <Link
                 to="/about"
-                className="mt-6 inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13]"
+                data-scroll-reveal
+                data-reveal-delay="160"
+                className="reveal-left mt-5 inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13]"
               >
                 <span>{t.sections.whyChooseCta}</span>
                 <ArrowRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
@@ -291,10 +334,10 @@ export function HomePage() {
                     <span className="text-xs font-semibold text-[#B8531E] tabular-nums">
                       {item.number}
                     </span>
-                    <h3 className="mt-1.5 font-display text-xl sm:text-[1.28rem] font-semibold text-[#141210]">
+                    <h3 className="mt-1.5 font-display text-[1.0625rem] sm:text-[1.125rem] font-medium leading-snug text-[#141210]">
                       {item.title}
                     </h3>
-                    <p className="mt-2 text-sm leading-relaxed text-[#5D554B]">
+                    <p className="mt-2 text-[14px] leading-relaxed text-[#5D554B]">
                       {item.description}
                     </p>
                   </div>
@@ -306,20 +349,36 @@ export function HomePage() {
       </section>
 
       {/* F. Desert Gallery */}
-      <section className="border-t border-[#E5DAC8] bg-[#FAF7F2] py-20 sm:py-24">
+      <section className="border-t border-[#E5DAC8] bg-[#FAF7F2] py-18 sm:py-22">
         <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
-          <div data-scroll-reveal className="reveal-3d mb-10 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+          <div className="mb-10 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+            <div className="max-w-xl">
+              <p
+                data-scroll-reveal
+                className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+              >
                 {t.sections.galleryEyebrow}
               </p>
-              <h2 className="mt-2 font-display text-2xl sm:text-3xl lg:text-[2.45rem] font-semibold tracking-tight text-[#141210]">
+              <h2
+                data-scroll-reveal
+                data-reveal-delay="60"
+                className="reveal-3d mt-2 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210]"
+              >
                 {t.sections.galleryTitle}
               </h2>
+              <p
+                data-scroll-reveal
+                data-reveal-delay="120"
+                className="reveal-3d mt-2.5 text-[14px] sm:text-[15px] leading-relaxed text-[#5D554B]"
+              >
+                {t.galleryPage.subtitle}
+              </p>
             </div>
             <Link
               to="/gallery"
-              className="inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13]"
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-right inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13] whitespace-nowrap shrink-0"
             >
               <span>{t.sections.viewFullGallery}</span>
               <ArrowRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
@@ -346,11 +405,12 @@ export function HomePage() {
       <section className="border-t border-[#E5DAC8] py-14 sm:py-16 bg-[#FAF7F2]">
         <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
           <CustomerReviewsSection
-            reviews={reviews}
+            reviews={featuredReviews}
             stats={reviewStats}
             eyebrow={t.sections.reviewsEyebrow}
             title={t.sections.reviewsTitle}
-            previewLimit={3}
+            previewLimit={5}
+            compactFeatured
             showViewAllLink
             showWriteReviewCta
           />
@@ -361,27 +421,42 @@ export function HomePage() {
       <SpecialOfferCardsSection />
 
       {/* J. FAQ */}
-      <section className="border-t border-[#E5DAC8] py-20 sm:py-24 bg-[#FAF7F2]">
+      <section className="border-t border-[#E5DAC8] py-18 sm:py-22 bg-[#FAF7F2]">
         <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
           <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
-            <div data-scroll-reveal className="reveal-left lg:col-span-4">
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+            <div className="lg:col-span-4 max-w-md">
+              <p
+                data-scroll-reveal
+                className="reveal-left text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+              >
                 {t.sections.faqEyebrow}
               </p>
-              <h2 className="mt-2 font-display text-2xl sm:text-[2.05rem] font-semibold tracking-tight text-[#141210]">
+              <h2
+                data-scroll-reveal
+                data-reveal-delay="60"
+                className="reveal-left mt-2 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210] [text-wrap:balance]"
+              >
                 {t.sections.faqTitle}
               </h2>
-              <p className="mt-3 text-sm text-[#5D554B]">{t.faqPage.subtitle}</p>
+              <p
+                data-scroll-reveal
+                data-reveal-delay="120"
+                className="reveal-left mt-3 text-[14px] sm:text-[15px] leading-relaxed text-[#5D554B]"
+              >
+                {t.faqPage.subtitle}
+              </p>
               <Link
                 to="/faq"
-                className="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13]"
+                data-scroll-reveal
+                data-reveal-delay="160"
+                className="reveal-left mt-5 inline-flex items-center gap-2 text-sm font-semibold text-[#B8531E] hover:text-[#943F13]"
               >
                 <span>{t.sections.viewAllFaq}</span>
                 <ArrowRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
               </Link>
             </div>
 
-            <div data-scroll-reveal className="reveal-3d lg:col-span-8">
+            <div className="lg:col-span-8">
               <FaqAccordion items={localizedFaqs} />
             </div>
           </div>
@@ -389,19 +464,21 @@ export function HomePage() {
       </section>
 
       {/* K. Final Booking CTA */}
-      <section className="bg-[#1D1916] py-20 text-white border-t border-white/10">
+      <section className="bg-[#1D1916] py-18 text-white border-t border-white/10">
         <div
           data-scroll-reveal
           className="reveal-zoom mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12 flex flex-col items-start justify-between gap-8 md:flex-row md:items-center"
         >
-          <div className="max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#E4B36C]">
+          <div className="max-w-xl">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#E4B36C]">
               {t.sections.finalCtaEyebrow}
             </p>
-            <h2 className="mt-2 font-display text-2xl sm:text-3xl lg:text-[2.45rem] font-semibold tracking-tight text-white [text-wrap:balance]">
+            <h2 className="mt-2 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-white [text-wrap:balance]">
               {t.sections.finalCtaTitle}
             </h2>
-            <p className="mt-3 text-sm sm:text-base text-[#D2C0A4]">{t.sections.finalCtaBody}</p>
+            <p className="mt-2.5 text-[14px] sm:text-[15px] leading-relaxed text-[#D2C0A4]">
+              {t.sections.finalCtaBody}
+            </p>
           </div>
           <Link
             to="/booking"

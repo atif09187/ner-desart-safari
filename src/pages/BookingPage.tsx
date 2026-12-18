@@ -24,8 +24,6 @@ import {
   Tag,
   User,
   Users,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { SafariPackage, calculatePackagePricing } from '../config/package-data';
@@ -42,7 +40,7 @@ import { WhatsAppIcon } from '../components/WhatsAppIcon';
 import { CustomSelect } from '../components/CustomSelect';
 import { getOrCreateClientVisitorKey } from '../lib/visitor-session';
 import { getInteractiveTiltHandlers } from '../utils/tilt3d';
-import { playSoftClick, unlockAudioContext } from '../utils/sound-effects';
+import { useScrollReveal } from '../utils/scroll-reveal';
 import {
   calculateBookingPrice,
   getActiveOffersForPackage,
@@ -204,11 +202,7 @@ export function BookingPage() {
     refreshPublicOffers,
     activeScratchOffer,
     scratchClaim,
-    scratchSettings,
     refreshScratchState,
-    soundMuted,
-    effectiveSoundEnabled,
-    toggleSoundMuted,
   } = useSiteData();
   const [searchParams] = useSearchParams();
   const todayIso = getTodayIsoDate();
@@ -240,6 +234,7 @@ export function BookingPage() {
   };
 
   const initialPkgSlug = searchParams.get('package');
+  const initialResolvedPkg = resolvePackageFromParam(initialPkgSlug);
   const initialDateParam = searchParams.get('date');
   const initialDate =
     initialDateParam && initialDateParam >= todayIso
@@ -263,23 +258,24 @@ export function BookingPage() {
     if (legacyChildrenParam !== null) {
       return Math.max(0, Number(legacyChildrenParam) || 0);
     }
-    if (!hasExplicitIntent && typeof initialDraft?.freeChildrenCount === 'number') {
+    if (typeof initialDraft?.freeChildrenCount === 'number') {
       return Math.max(0, Number(initialDraft.freeChildrenCount) || 0);
     }
     return 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const urlCouponParam = searchParams.get('scratchCoupon') ?? searchParams.get('coupon');
   const initialCoupon =
-    searchParams.get('scratchCoupon') ??
-    searchParams.get('coupon') ??
-    (!hasExplicitIntent && initialDraft?.couponInput ? initialDraft.couponInput : '');
+    urlCouponParam !== null
+      ? urlCouponParam
+      : initialDraft?.couponInput
+      ? initialDraft.couponInput
+      : '';
 
   const [selectedPkgId, setSelectedPkgId] = useState(() => {
-    const found = resolvePackageFromParam(initialPkgSlug);
-    if (found) return found.id;
+    if (initialResolvedPkg) return initialResolvedPkg.id;
     if (
-      !hasExplicitIntent &&
       initialDraft?.selectedPkgId &&
       packages.some((p) => p.id === initialDraft.selectedPkgId)
     ) {
@@ -289,10 +285,9 @@ export function BookingPage() {
   });
 
   const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
-  const [preselectedPkgId, setPreselectedPkgId] = useState<string | null>(() => {
-    const found = resolvePackageFromParam(initialPkgSlug);
-    return found ? found.id : null;
-  });
+  const [preselectedPkgId, setPreselectedPkgId] = useState<string | null>(() =>
+    initialResolvedPkg ? initialResolvedPkg.id : null
+  );
 
   const rawSelectedPkg = useMemo(
     () => packages.find((p) => p.id === selectedPkgId) || packages[0],
@@ -321,19 +316,24 @@ export function BookingPage() {
     [freeChildrenCount]
   );
 
+  const preservesSamePkgDraft =
+    !initialResolvedPkg || initialResolvedPkg.id === initialDraft?.selectedPkgId;
+
   const [privateVehicle, setPrivateVehicle] = useState(() => {
-    if (searchParams.get('privateVehicle') === '1') return true;
-    return Boolean(!hasExplicitPkgParam && initialDraft?.privateVehicle);
+    const privParam = searchParams.get('privateVehicle');
+    if (privParam === '1') return true;
+    if (privParam === '0') return false;
+    return Boolean(preservesSamePkgDraft && initialDraft?.privateVehicle);
   });
   const [selectedAddOnIds, setSelectedAddOnIds] = useState<string[]>(() =>
-    !hasExplicitPkgParam && Array.isArray(initialDraft?.selectedAddOnIds)
+    preservesSamePkgDraft && Array.isArray(initialDraft?.selectedAddOnIds)
       ? initialDraft.selectedAddOnIds
       : []
   );
   const initialOfferParam = searchParams.get('offer');
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(() => {
     if (initialOfferParam) return initialOfferParam;
-    if (!hasExplicitPkgParam && typeof initialDraft?.selectedOfferId === 'string') {
+    if (preservesSamePkgDraft && typeof initialDraft?.selectedOfferId === 'string') {
       return initialDraft.selectedOfferId;
     }
     return null;
@@ -370,10 +370,8 @@ export function BookingPage() {
   const [mobileSummaryExpanded, setMobileSummaryExpanded] = useState(false);
 
   const [step, setStep] = useState<number>(() => {
-    if (searchParams.get('scratchCoupon')) return 1;
-    if (hasExplicitIntent) return 1;
-    const saved = Number(initialDraft?.step);
-    return Number.isInteger(saved) && saved >= 1 && saved <= 3 ? saved : 1;
+    if (initialResolvedPkg) return 2;
+    return 1;
   });
 
   // Regenerate idempotency token whenever key booking fields change prior to dispatch
@@ -447,26 +445,34 @@ export function BookingPage() {
     const cpnParam = scratchParam ?? searchParams.get('coupon');
     const offerParam = searchParams.get('offer');
 
-    if (pkgParam) {
-      const match = resolvePackageFromParam(pkgParam);
-      if (match) {
-        setSelectedPkgId(match.id);
-        setPreselectedPkgId(match.id);
+    const matchedPkg = pkgParam ? resolvePackageFromParam(pkgParam) : undefined;
+    if (matchedPkg) {
+      const switchingPkg = matchedPkg.id !== selectedPkgId;
+      setSelectedPkgId(matchedPkg.id);
+      setPreselectedPkgId(matchedPkg.id);
+      if (switchingPkg) {
         setSelectedAddOnIds([]);
         setSelectedOfferId(offerParam || null);
         setPrivateVehicle(privParam === '1');
-        setStep(1);
+      } else {
+        if (offerParam !== null) {
+          setSelectedOfferId(offerParam || null);
+        }
+        if (privParam === '1' || privParam === '0') {
+          setPrivateVehicle(privParam === '1');
+        }
       }
-    } else if (offerParam !== null) {
-      setSelectedOfferId(offerParam || null);
-      setPreselectedPkgId(null);
+      setStep(2);
     } else {
+      if (offerParam !== null) {
+        setSelectedOfferId(offerParam || null);
+      }
       setPreselectedPkgId(null);
+      setStep(1);
     }
 
     if (scratchParam) {
       setRewardSkipped(false);
-      setStep(1);
     }
     if (dateParam && dateParam >= todayIso) {
       setDate(dateParam);
@@ -673,6 +679,7 @@ export function BookingPage() {
       ? isStep2Valid
       : isStep1Valid && isStep2Valid && isStep3Valid;
 
+  const pageRef = useRef<HTMLDivElement>(null);
   const bookingWorkspaceRef = useRef<HTMLDivElement>(null);
   const hasInitializedStepScrollRef = useRef(false);
 
@@ -808,8 +815,6 @@ export function BookingPage() {
   };
 
   const handleSelectPackageAndAdvance = (pkgId: string) => {
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
     if (pkgId !== selectedPkgId) {
       setSelectedPkgId(pkgId);
       setSelectedAddOnIds([]);
@@ -821,8 +826,6 @@ export function BookingPage() {
   };
 
   const handleSkipReward = () => {
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
     setRewardSkipped(true);
     setCouponInput('');
     setSelectedOfferId(null);
@@ -870,14 +873,10 @@ export function BookingPage() {
 
   const handleNext = () => {
     if (!validateStep(step)) return;
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
     setStep((prev) => Math.min(3, prev + 1));
   };
 
   const handleBack = () => {
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
     setValidationError('');
     setStep((prev) => Math.max(1, prev - 1));
   };
@@ -910,9 +909,6 @@ export function BookingPage() {
       setStep(3);
       return;
     }
-
-    unlockAudioContext();
-    playSoftClick(effectiveSoundEnabled);
 
     let referenceId = generateBookingReferenceId();
     setSubmittingChannel(channel);
@@ -1046,6 +1042,8 @@ export function BookingPage() {
   const showFixedVehicleBreakdown =
     isPrivatePackage || Boolean(privateVehicle && rawSelectedPkg.privateVehiclePrice);
 
+  useScrollReveal(pageRef, [step, Boolean(submittedBooking), filteredPackages.length, language]);
+
   const renderFareBreakdownRows = () => {
     const baselineFareWithAddons = pricing.baselineTotalAed + pricing.addOnsTotalAed;
     return (
@@ -1121,7 +1119,7 @@ export function BookingPage() {
   };
 
   return (
-    <div className="bg-[#FAF7F2] pt-28 pb-28 lg:pb-24">
+    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-28 lg:pb-24">
       <div className="mx-auto max-w-[1240px] px-5 sm:px-8 lg:px-12">
         <nav aria-label="Breadcrumb" className="text-xs font-medium text-[#5D554B]">
           <Link to="/" className="hover:text-[#141210]">
@@ -1137,34 +1135,28 @@ export function BookingPage() {
           ref={bookingWorkspaceRef}
           className="mt-5 scroll-mt-24 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"
         >
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+          <div className="max-w-2xl">
+            <p
+              data-scroll-reveal
+              className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+            >
               {t.booking.eyebrow}
             </p>
-            <h1 className="mt-2 font-display text-2xl sm:text-[2.35rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
+            <h1
+              data-scroll-reveal
+              data-reveal-delay="60"
+              className="reveal-3d mt-2 font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold tracking-tight leading-tight text-[#141210] [text-wrap:balance]"
+            >
               {t.booking.title}
             </h1>
-            <p className="mt-2 max-w-2xl text-sm text-[#5D554B]">{t.booking.subtitle}</p>
-          </div>
-
-          {scratchSettings.soundEnabled && (
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioContext();
-                toggleSoundMuted();
-              }}
-              aria-label={soundMuted ? 'Unmute booking sound effects' : 'Mute booking sound effects'}
-              className="btn-tactile inline-flex items-center gap-1.5 self-start sm:self-auto rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-xs font-semibold text-[#5D554B] hover:text-[#141210] cursor-pointer min-h-[40px]"
+            <p
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-3d mt-2.5 max-w-xl text-sm sm:text-[15px] leading-relaxed text-[#5D554B]"
             >
-              {soundMuted ? (
-                <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Volume2 className="h-3.5 w-3.5 text-[#B8531E]" aria-hidden="true" />
-              )}
-              <span>{soundMuted ? 'Sound Muted' : 'Sound On'}</span>
-            </button>
-          )}
+              {t.booking.subtitle}
+            </p>
+          </div>
         </div>
 
         {/* Persistent Scratch Reward & Live 10-Min Countdown Banner */}
@@ -1504,7 +1496,7 @@ export function BookingPage() {
                 {step === 1 && (
                   <div key="step-1" className="step-fade-in">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141210]">
+                      <h2 className="font-display text-[1.25rem] sm:text-[1.5rem] font-medium text-[#141210]">
                         {t.booking.step1.heading}
                       </h2>
                       <span className="text-xs font-medium text-[#5D554B] tabular-nums">
@@ -1620,7 +1612,7 @@ export function BookingPage() {
 
                     {/* Compact Horizontal Package Cards */}
                     <div className="mt-5 space-y-3">
-                      {filteredPackages.map((rawPkg) => {
+                      {filteredPackages.map((rawPkg, idx) => {
                         const locPkg = getLocalizedPackage(rawPkg, language);
                         const p = calculatePackagePricing(rawPkg, siteSettings);
                         const isSelected = rawPkg.id === rawSelectedPkg.id;
@@ -1640,9 +1632,11 @@ export function BookingPage() {
                         return (
                           <article
                             key={rawPkg.id}
+                            data-scroll-reveal
+                            data-reveal-delay={Math.min(idx * 45, 220)}
                             onMouseMove={tiltHandlers.onMouseMove}
                             onMouseLeave={tiltHandlers.onMouseLeave}
-                            className={`card-3d-interactive overflow-hidden rounded-xl border transition-colors ${
+                            className={`reveal-3d card-3d-interactive overflow-hidden rounded-xl border transition-colors ${
                               isSelected
                                 ? 'border-[#B8531E] bg-[#FAF7F2] ring-1 ring-[#B8531E]/60'
                                 : 'border-[#E5DAC8] bg-white hover:border-[#C68B3C]'
@@ -1650,7 +1644,7 @@ export function BookingPage() {
                           >
                             <div className="flex flex-col sm:flex-row sm:items-stretch">
                               {/* Small Landscape Thumbnail */}
-                              <div className="relative aspect-[16/9] sm:aspect-auto sm:w-44 md:w-48 shrink-0 overflow-hidden bg-[#221E1A]">
+                              <div className="img-reveal relative aspect-[16/9] sm:aspect-auto sm:w-44 md:w-48 shrink-0 overflow-hidden bg-[#221E1A]">
                                 <OptimizedImage
                                   src={locPkg.coverImage}
                                   alt={locPkg.coverAlt}
@@ -1677,7 +1671,7 @@ export function BookingPage() {
                                 <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                                   <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-2">
-                                      <h3 className="font-display text-lg font-semibold text-[#141210] leading-snug">
+                                      <h3 className="font-display text-[1.0625rem] font-medium text-[#141210] leading-snug">
                                         {locPkg.name}
                                       </h3>
                                       {isSelected && (
@@ -1805,7 +1799,7 @@ export function BookingPage() {
                   <div key="step-2" className="step-fade-in space-y-6">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DAC8] pb-4">
                       <div>
-                        <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141210]">
+                        <h2 className="font-display text-[1.25rem] sm:text-[1.5rem] font-medium text-[#141210]">
                           {t.booking.step3.heading}
                         </h2>
                         <p className="mt-1 text-sm font-medium text-[#5D554B]">
@@ -2104,7 +2098,7 @@ export function BookingPage() {
                     {/* Optional Desert Activities */}
                     {visibleAddOns.length > 0 && (
                       <div className="border-t border-[#E5DAC8] pt-5">
-                        <h3 className="font-display text-lg font-semibold text-[#141210]">
+                        <h3 className="font-display text-[1.0625rem] font-medium text-[#141210]">
                           {t.booking.step2.optionalAddOnsTitle}
                         </h3>
                         <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -2237,7 +2231,7 @@ export function BookingPage() {
                 {step === 3 && (
                   <div key="step-3" className="step-fade-in space-y-6">
                     <div className="border-b border-[#E5DAC8] pb-4">
-                      <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#141210]">
+                      <h2 className="font-display text-[1.25rem] sm:text-[1.5rem] font-medium text-[#141210]">
                         {t.booking.step4.heading}
                       </h2>
                       <p className="mt-1 text-xs text-[#5D554B]">

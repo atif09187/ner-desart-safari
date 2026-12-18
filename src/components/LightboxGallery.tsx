@@ -130,7 +130,7 @@ export function LightboxGallery({
             aria-label={`${t.galleryPage.openLightboxHint}: ${item.title}`}
             className={`${
               idx % 2 === 0 ? 'reveal-img-left' : 'reveal-img-right'
-            } img-reveal group relative overflow-hidden rounded-xl bg-[#221E1A] text-start cursor-pointer ${spanClasses(
+            } img-reveal img-hover-zoom group relative overflow-hidden rounded-xl bg-[#221E1A] text-start cursor-pointer ${spanClasses(
               idx
             )} ${responsiveVisibility(idx)}`}
           >
@@ -139,7 +139,8 @@ export function LightboxGallery({
               alt={item.alt}
               loading="lazy"
               decoding="async"
-              className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+              data-parallax="10"
+              className="h-full w-full object-cover"
             />
             <div
               aria-hidden="true"
@@ -150,7 +151,7 @@ export function LightboxGallery({
                 <p className="text-[11px] font-medium uppercase tracking-wider text-[#E4B36C]">
                   {getCategoryLabel(item.category)}
                 </p>
-                <p className="mt-0.5 truncate font-display text-lg sm:text-xl font-semibold leading-tight">
+                <p className="mt-0.5 truncate font-display text-[15px] sm:text-[17px] font-medium leading-tight">
                   {item.title}
                 </p>
               </div>
@@ -213,7 +214,7 @@ export function LightboxGallery({
                 className="mx-auto max-h-[64vh] sm:max-h-[68vh] w-auto max-w-full rounded-lg object-contain"
               />
               <figcaption className="mt-4">
-                <p className="font-display text-xl sm:text-2xl font-semibold text-white">
+                <p className="font-display text-lg sm:text-xl font-medium text-white">
                   {activeItem.title}
                 </p>
                 <p className="mt-1 text-xs sm:text-sm text-[#D2C0A4]">{activeItem.caption}</p>

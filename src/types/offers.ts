@@ -289,10 +289,11 @@ export interface BookingRecord {
   updatedAt?: string;
 }
 
-export type SupportInquiryStatus = 'new' | 'in_progress' | 'resolved';
+export type SupportInquiryStatus = 'new' | 'read' | 'in_progress' | 'resolved';
 
 export interface SupportInquiryRecord {
   id: string;
+  inquiryReference?: string;
   source: 'support' | 'contact';
   customerName: string;
   customerEmail: string;
@@ -398,7 +399,7 @@ export interface PackageOverrideRecord {
   updatedAt?: string;
 }
 
-export type AdminNotificationType = 'booking' | 'support' | 'coupon' | 'system';
+export type AdminNotificationType = 'booking' | 'support' | 'coupon' | 'review' | 'system';
 
 export interface AdminNotificationRecord {
   id: string;

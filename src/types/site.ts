@@ -20,9 +20,16 @@ export interface SiteSettings extends ContactConfig {
   googleReviewUrl: string;
 }
 
+export type CustomerReviewSource = 'company' | 'google';
+export type CustomerReviewStatus = 'pending' | 'approved' | 'rejected';
+
 export interface CustomerReview {
   id: string;
   customerName: string;
+  customerLocation?: string;
+  source: CustomerReviewSource;
+  status: CustomerReviewStatus;
+  isFeatured: boolean;
   rating: number;
   reviewText: string;
   bookingReference?: string;
@@ -32,12 +39,17 @@ export interface CustomerReview {
   travelerType?: string;
   photoUrl?: string;
   isVerifiedBooking: boolean;
-  isDemonstration?: boolean;
+  importedByAdmin?: boolean;
+  submittedAt: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ReviewStats {
   totalCount: number;
+  companyCount: number;
+  googleCount: number;
+  featuredCount: number;
   averageRating: number;
   counts: Record<1 | 2 | 3 | 4 | 5, number>;
 }

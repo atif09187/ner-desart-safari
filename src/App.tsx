@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { SiteDataProvider, useSiteData } from './context/SiteDataContext';
 import { RouteSeoUpdater } from './components/RouteSeoUpdater';
@@ -72,13 +72,15 @@ function DynamicPackageResolver() {
 
 function AppRoutes() {
   const { packages } = useSiteData();
+  const { pathname } = useLocation();
 
   return (
     <div className="flex min-h-screen flex-col bg-[#FAF7F2] text-[#141210]">
       <Header />
       <main className="flex-1">
-        <Suspense fallback={<RouteLoadingFallback />}>
-          <Routes>
+        <div key={pathname} className="route-page-enter">
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/index.html" element={<Navigate to="/" replace />} />
 
@@ -147,8 +149,9 @@ function AppRoutes() {
             {/* Package Slug Resolver + Safe 404 Fallback */}
             <Route path="/:packageSlug" element={<DynamicPackageResolver />} />
             <Route path="*" element={<NotFoundPage />} />
-          </Routes>
-        </Suspense>
+            </Routes>
+          </Suspense>
+        </div>
       </main>
       <Footer />
       <WhatsAppFloat />

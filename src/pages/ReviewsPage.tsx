@@ -4,23 +4,35 @@ import { ArrowRight, CheckCircle2, ImagePlus, ShieldCheck, X } from 'lucide-reac
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import { getLocalizedPackage } from '../i18n/package-translations';
-import { localSiteService } from '../services/site-data';
+import { computeReviewStats, localSiteService } from '../services/site-data';
 import { CustomerReviewsSection } from '../components/CustomerReviewsSection';
 import { InteractiveStarPicker } from '../components/StarRatingDisplay';
 import { CustomSelect } from '../components/CustomSelect';
+import { useScrollReveal } from '../utils/scroll-reveal';
+import { CustomerReviewSource } from '../types/site';
 
 const REVIEWS_PER_PAGE = 6;
 
+function generateRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function ReviewsPage() {
   const { t, language } = useLanguage();
-  const { reviews, reviewStats, packages, refreshSiteData } = useSiteData();
+  const { reviews, reviewStats, packages, refreshPublicReviews } = useSiteData();
+  const pageRef = useRef<HTMLDivElement>(null);
 
+  const [sourceFilter, setSourceFilter] = useState<'all' | CustomerReviewSource>('all');
   const [starFilter, setStarFilter] = useState<number | null>(null);
   const [sortBy, setSortBy] = useState<'newest' | 'highest' | 'lowest'>('newest');
   const [visibleCount, setVisibleCount] = useState<number>(REVIEWS_PER_PAGE);
 
   // Submit review form state
   const [customerName, setCustomerName] = useState('');
+  const [customerLocation, setCustomerLocation] = useState('');
   const [rating, setRating] = useState<number>(5);
   const [packageId, setPackageId] = useState('');
   const [travelDate, setTravelDate] = useState('');
@@ -31,6 +43,7 @@ export function ReviewsPage() {
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [honeypot, setHoneypot] = useState('');
   const formMountedAtRef = useRef<number>(Date.now());
+  const requestIdRef = useRef<string>(generateRequestId());
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -46,7 +59,7 @@ export function ReviewsPage() {
 
   useEffect(() => {
     setVisibleCount(REVIEWS_PER_PAGE);
-  }, [starFilter, sortBy]);
+  }, [sourceFilter, starFilter, sortBy]);
 
   useEffect(() => {
     return () => {
@@ -56,21 +69,43 @@ export function ReviewsPage() {
     };
   }, [photoPreviewUrl]);
 
+  const activeSourceStats = useMemo(() => {
+    if (sourceFilter === 'all') return reviewStats;
+    return computeReviewStats(reviews.filter((r) => (r.source || 'company') === sourceFilter));
+  }, [reviews, reviewStats, sourceFilter]);
+
   const filteredAndSorted = useMemo(() => {
+    const bySource =
+      sourceFilter === 'all'
+        ? reviews
+        : reviews.filter((r) => (r.source || 'company') === sourceFilter);
     const base =
-      starFilter !== null ? reviews.filter((r) => Math.round(r.rating) === starFilter) : reviews;
+      starFilter !== null
+        ? bySource.filter((r) => Math.round(r.rating) === starFilter)
+        : bySource;
     return [...base].sort((a, b) => {
       if (sortBy === 'highest') {
         if (b.rating !== a.rating) return b.rating - a.rating;
       } else if (sortBy === 'lowest') {
         if (a.rating !== b.rating) return a.rating - b.rating;
       }
-      return b.createdAt.localeCompare(a.createdAt);
+      const dateA = a.submittedAt || a.createdAt;
+      const dateB = b.submittedAt || b.createdAt;
+      return dateB.localeCompare(dateA);
     });
-  }, [reviews, starFilter, sortBy]);
+  }, [reviews, sourceFilter, starFilter, sortBy]);
 
   const paginatedReviews = filteredAndSorted.slice(0, visibleCount);
   const hasMore = filteredAndSorted.length > visibleCount;
+
+  const companyPaginated = useMemo(
+    () => paginatedReviews.filter((r) => (r.source || 'company') === 'company'),
+    [paginatedReviews]
+  );
+  const googlePaginated = useMemo(
+    () => paginatedReviews.filter((r) => r.source === 'google'),
+    [paginatedReviews]
+  );
 
   const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
     setSubmitError('');
@@ -97,10 +132,11 @@ export function ReviewsPage() {
 
   const handleSubmitReview = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitError('');
     setSubmittedState(null);
 
-    if (Date.now() - formMountedAtRef.current < 2000) {
+    if (Date.now() - formMountedAtRef.current < 1500) {
       setSubmitError(t.reviews.errorTooFast);
       return;
     }
@@ -110,6 +146,7 @@ export function ReviewsPage() {
     try {
       const res = await localSiteService.submitCustomerReview({
         customerName,
+        customerLocation: customerLocation.trim() || undefined,
         rating,
         reviewText,
         bookingReference: bookingReference.trim() || undefined,
@@ -119,6 +156,8 @@ export function ReviewsPage() {
         travelerType: travelerType.trim() || undefined,
         photoFile,
         honeypot,
+        formLoadedAt: formMountedAtRef.current,
+        clientRequestId: requestIdRef.current,
       });
 
       if (!res.ok) {
@@ -126,9 +165,11 @@ export function ReviewsPage() {
         return;
       }
 
-      refreshSiteData();
+      await refreshPublicReviews();
       setSubmittedState({ ok: true, isVerifiedBooking: res.isVerifiedBooking });
+      requestIdRef.current = generateRequestId();
       setCustomerName('');
+      setCustomerLocation('');
       setRating(5);
       setPackageId('');
       setTravelDate('');
@@ -141,8 +182,18 @@ export function ReviewsPage() {
     }
   };
 
+  useScrollReveal(
+    pageRef,
+    [sourceFilter, starFilter, sortBy, visibleCount, Boolean(submittedState), language]
+  );
+
+  const companyTotalCount = reviewStats.companyCount;
+  const googleTotalCount = reviewStats.googleCount;
+  const showSeparateSections =
+    sourceFilter === 'all' && companyPaginated.length > 0 && googlePaginated.length > 0;
+
   return (
-    <div className="bg-[#FAF7F2] pt-28 pb-24">
+    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24 overflow-x-clip">
       <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
         {/* Breadcrumb */}
         <nav aria-label="Breadcrumb" className="text-xs font-medium text-[#5D554B]">
@@ -156,20 +207,91 @@ export function ReviewsPage() {
         </nav>
 
         {/* Page Intro */}
-        <div className="mt-6 max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+        <div className="mt-6 max-w-xl">
+          <p
+            data-scroll-reveal
+            className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+          >
             {t.reviews.pageEyebrow}
           </p>
-          <h1 className="mt-2 font-display text-3xl sm:text-[2.45rem] font-semibold tracking-tight text-[#141210]">
+          <h1
+            data-scroll-reveal
+            data-reveal-delay="60"
+            className="reveal-3d mt-2 font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold leading-[1.18] tracking-tight text-[#141210]"
+          >
             {t.reviews.pageTitle}
           </h1>
-          <p className="mt-3 text-base text-[#5D554B]">{t.reviews.pageSubtitle}</p>
+          <p
+            data-scroll-reveal
+            data-reveal-delay="120"
+            className="reveal-3d mt-3 text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#5D554B]"
+          >
+            {t.reviews.pageSubtitle}
+          </p>
         </div>
 
         {/* Summary + Filter Controls + Reviews List */}
         <div className="mt-10">
           {reviews.length > 0 && (
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5DAC8] bg-white px-4 py-3">
+            <div
+              data-scroll-reveal
+              className="reveal-3d mb-6 flex flex-col gap-3 rounded-xl border border-[#E5DAC8] bg-white px-4 py-3.5"
+            >
+              {/* Source Separation Tabs: All / Company Reviews / Google Reviews */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2ECE1] pb-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSourceFilter('all')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                      sourceFilter === 'all'
+                        ? 'bg-[#141210] text-white'
+                        : 'bg-[#FAF7F2] text-[#141210] hover:bg-[#F2ECE1]'
+                    }`}
+                  >
+                    {t.reviews.allSourcesTab} ({reviews.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourceFilter('company')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                      sourceFilter === 'company'
+                        ? 'bg-[#B8531E] text-white'
+                        : 'bg-[#FAF7F2] text-[#141210] hover:bg-[#F2ECE1]'
+                    }`}
+                  >
+                    {t.reviews.companyReviewsTab} ({companyTotalCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourceFilter('google')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                      sourceFilter === 'google'
+                        ? 'bg-[#1A73E8] text-white'
+                        : 'bg-[#FAF7F2] text-[#141210] hover:bg-[#F2ECE1]'
+                    }`}
+                  >
+                    {t.reviews.googleReviewsTab} ({googleTotalCount})
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 min-w-[170px]">
+                  <CustomSelect
+                    id="reviews-sort"
+                    ariaLabel={t.reviews.sortLabel}
+                    size="sm"
+                    value={sortBy}
+                    onChange={(v) => setSortBy(v as 'newest' | 'highest' | 'lowest')}
+                    options={[
+                      { value: 'newest', label: t.reviews.sortNewest },
+                      { value: 'highest', label: t.reviews.sortHighest },
+                      { value: 'lowest', label: t.reviews.sortLowest },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {/* Star Rating Filters */}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -180,10 +302,10 @@ export function ReviewsPage() {
                       : 'bg-[#FAF7F2] text-[#141210] hover:bg-[#F2ECE1]'
                   }`}
                 >
-                  {t.reviews.filterAllRatings} ({reviews.length})
+                  {t.reviews.filterAllRatings} ({activeSourceStats.totalCount})
                 </button>
                 {([5, 4, 3, 2, 1] as const).map((star) => {
-                  const cnt = reviewStats.counts[star] || 0;
+                  const cnt = activeSourceStats.counts[star] || 0;
                   if (cnt === 0) return null;
                   return (
                     <button
@@ -201,41 +323,69 @@ export function ReviewsPage() {
                   );
                 })}
               </div>
-
-              <div className="flex items-center gap-2 min-w-[170px]">
-                <CustomSelect
-                  id="reviews-sort"
-                  ariaLabel={t.reviews.sortLabel}
-                  size="sm"
-                  value={sortBy}
-                  onChange={(v) => setSortBy(v as 'newest' | 'highest' | 'lowest')}
-                  options={[
-                    { value: 'newest', label: t.reviews.sortNewest },
-                    { value: 'highest', label: t.reviews.sortHighest },
-                    { value: 'lowest', label: t.reviews.sortLowest },
-                  ]}
-                />
-              </div>
             </div>
           )}
 
-          <CustomerReviewsSection
-            reviews={paginatedReviews}
-            stats={reviewStats}
-            eyebrow={t.sections.reviewsEyebrow}
-            title={t.sections.reviewsTitle}
-            selectedStarFilter={starFilter}
-            onSelectStarFilter={setStarFilter}
-            showViewAllLink={false}
-            showWriteReviewCta={false}
-            onRequestWriteReview={() => {
-              const el = document.getElementById('write-review');
-              el?.scrollIntoView({ behavior: 'smooth' });
-              window.setTimeout(() => {
-                document.getElementById('rev-name')?.focus();
-              }, 350);
-            }}
-          />
+          {showSeparateSections ? (
+            <div className="space-y-12">
+              <CustomerReviewsSection
+                reviews={companyPaginated}
+                stats={activeSourceStats}
+                eyebrow={t.reviews.companyReviewsTab}
+                title={t.reviews.companyReviewsSectionTitle}
+                sourceContext={sourceFilter}
+                selectedStarFilter={starFilter}
+                onSelectStarFilter={setStarFilter}
+                showViewAllLink={false}
+                showWriteReviewCta={false}
+              />
+
+              <CustomerReviewsSection
+                reviews={googlePaginated}
+                stats={computeReviewStats(
+                  reviews.filter((r) => r.source === 'google')
+                )}
+                eyebrow={t.reviews.googleReviewsTab}
+                title={t.reviews.googleReviewsSectionTitle}
+                sourceContext="google"
+                showHeader
+                showSummaryBar={false}
+                showViewAllLink={false}
+                showWriteReviewCta={false}
+              />
+            </div>
+          ) : (
+            <CustomerReviewsSection
+              reviews={paginatedReviews}
+              stats={activeSourceStats}
+              eyebrow={
+                sourceFilter === 'company'
+                  ? t.reviews.companyReviewsTab
+                  : sourceFilter === 'google'
+                  ? t.reviews.googleReviewsTab
+                  : t.sections.reviewsEyebrow
+              }
+              title={
+                sourceFilter === 'company'
+                  ? t.reviews.companyReviewsSectionTitle
+                  : sourceFilter === 'google'
+                  ? t.reviews.googleReviewsSectionTitle
+                  : t.sections.reviewsTitle
+              }
+              sourceContext={sourceFilter}
+              selectedStarFilter={starFilter}
+              onSelectStarFilter={setStarFilter}
+              showViewAllLink={false}
+              showWriteReviewCta={false}
+              onRequestWriteReview={() => {
+                const el = document.getElementById('write-review');
+                el?.scrollIntoView({ behavior: 'smooth' });
+                window.setTimeout(() => {
+                  document.getElementById('rev-name')?.focus();
+                }, 350);
+              }}
+            />
+          )}
 
           {hasMore && (
             <div className="mt-8 flex justify-center">
@@ -253,14 +403,15 @@ export function ReviewsPage() {
         {/* Submit a Review Form */}
         <section
           id="write-review"
-          className="mt-16 scroll-mt-28 rounded-2xl border border-[#D2C0A4] bg-white p-6 sm:p-10 shadow-sm"
+          data-scroll-reveal
+          className="reveal-3d mt-16 scroll-mt-28 rounded-2xl border border-[#D2C0A4] bg-white p-6 sm:p-10 shadow-sm"
         >
           <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
             <div className="lg:col-span-5 space-y-4">
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]">
                 {t.reviews.writeReviewCta}
               </p>
-              <h2 className="font-display text-2xl sm:text-[2.05rem] font-semibold text-[#141210]">
+              <h2 className="font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
                 {t.reviews.shareStoryTitle}
               </h2>
               <p className="text-sm leading-relaxed text-[#5D554B]">
@@ -272,7 +423,9 @@ export function ReviewsPage() {
                   <ShieldCheck className="h-4 w-4 text-[#116B3C]" aria-hidden="true" />
                   <span>{t.reviews.verifiedBadge}</span>
                 </p>
-                <p>{t.reviews.inviteVerifiedPoint} ({t.reviews.formBookingRefPlaceholder})</p>
+                <p>
+                  {t.reviews.inviteVerifiedPoint} ({t.reviews.formBookingRefPlaceholder})
+                </p>
               </div>
             </div>
 
@@ -284,7 +437,7 @@ export function ReviewsPage() {
                 >
                   <div className="flex items-center gap-2.5 text-[#116B3C]">
                     <CheckCircle2 className="h-6 w-6 shrink-0" aria-hidden="true" />
-                    <h3 className="font-display text-2xl font-semibold text-[#141210]">
+                    <h3 className="font-display text-[1.0625rem] sm:text-[1.125rem] font-medium text-[#141210]">
                       {t.reviews.submitSuccess}
                     </h3>
                   </div>
@@ -299,6 +452,7 @@ export function ReviewsPage() {
                       onClick={() => {
                         setSubmittedState(null);
                         formMountedAtRef.current = Date.now();
+                        requestIdRef.current = generateRequestId();
                       }}
                       className="rounded-lg border border-[#D2C0A4] bg-white px-4 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer"
                     >
@@ -350,6 +504,33 @@ export function ReviewsPage() {
 
                     <div>
                       <label
+                        htmlFor="rev-location"
+                        className="block text-xs font-semibold text-[#5D554B]"
+                      >
+                        {t.reviews.formLocationLabel}
+                      </label>
+                      <input
+                        id="rev-location"
+                        type="text"
+                        maxLength={80}
+                        value={customerLocation}
+                        onChange={(e) => setCustomerLocation(e.target.value)}
+                        placeholder={t.reviews.formLocationPlaceholder}
+                        className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210] min-h-[44px]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-end">
+                    <div>
+                      <span className="block text-xs font-semibold text-[#5D554B] mb-1.5">
+                        {t.reviews.formRatingLabel} *
+                      </span>
+                      <InteractiveStarPicker value={rating} onChange={setRating} />
+                    </div>
+
+                    <div>
+                      <label
                         htmlFor="rev-booking-ref"
                         className="block text-xs font-semibold text-[#5D554B]"
                       >
@@ -367,14 +548,7 @@ export function ReviewsPage() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-end">
-                    <div>
-                      <span className="block text-xs font-semibold text-[#5D554B] mb-1.5">
-                        {t.reviews.formRatingLabel} *
-                      </span>
-                      <InteractiveStarPicker value={rating} onChange={setRating} />
-                    </div>
-
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
                       <label
                         htmlFor="rev-package"
@@ -396,10 +570,7 @@ export function ReviewsPage() {
                         ]}
                       />
                     </div>
-                  </div>
 
-                  {/* Travel Date & Traveler Type */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
                       <label
                         htmlFor="rev-travel-date"
@@ -521,3 +692,4 @@ export function ReviewsPage() {
     </div>
   );
 }
+

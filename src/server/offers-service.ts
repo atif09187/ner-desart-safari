@@ -50,7 +50,13 @@ import {
   SupportInquiryStatus,
   VisitorOfferTimerRecord,
 } from '../types/offers.ts';
-import type { SiteSettings } from '../types/site.ts';
+import type {
+  CustomerReview,
+  CustomerReviewSource,
+  CustomerReviewStatus,
+  ReviewStats,
+  SiteSettings,
+} from '../types/site.ts';
 
 interface StoredAnalyticsEvent {
   id: string;
@@ -82,6 +88,7 @@ interface LocalOffersStore {
   promotionSettings: PromotionSettings;
   visitorTimers: StoredVisitorTimer[];
   testimonials: AdminTestimonial[];
+  reviews: CustomerReview[];
   scratchSettings: ScratchSettings;
   scratchRewards: ScratchReward[];
   scratchClaims: ScratchClaim[];
@@ -368,6 +375,7 @@ function readLocalStore(): LocalOffersStore {
       promotionSettings: defaultPromotionSettings(),
       visitorTimers: [],
       testimonials: [],
+      reviews: [],
       scratchSettings: defaultScratchSettings(),
       scratchRewards: defaultScratchRewards(),
       scratchClaims: [],
@@ -399,6 +407,7 @@ function readLocalStore(): LocalOffersStore {
           : defaultPromotionSettings(),
       visitorTimers: Array.isArray(parsed.visitorTimers) ? parsed.visitorTimers : [],
       testimonials: Array.isArray(parsed.testimonials) ? parsed.testimonials : [],
+      reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
       scratchSettings:
         parsed.scratchSettings && typeof parsed.scratchSettings === 'object'
           ? {
@@ -432,6 +441,7 @@ function readLocalStore(): LocalOffersStore {
       promotionSettings: defaultPromotionSettings(),
       visitorTimers: [],
       testimonials: [],
+      reviews: [],
       scratchSettings: defaultScratchSettings(),
       scratchRewards: defaultScratchRewards(),
       scratchClaims: [],
@@ -3912,10 +3922,32 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
   app.post('/api/support-inquiries', async (req, res) => {
     try {
-      const inquiry = await createSupportInquiry(req.body || {});
-      res.status(201).json({ inquiry });
+      const clientIp = getRequestClientIp(req);
+      const result = await createSupportInquiry(req.body || {}, clientIp);
+      res.status(result.duplicatePrevented ? 200 : 201).json(result);
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      const status = err instanceof InquiryApiError ? err.status : 400;
+      res.status(status).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/reviews', async (_req, res) => {
+    try {
+      const data = await getPublicApprovedReviews();
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/reviews', async (req, res) => {
+    try {
+      const clientIp = getRequestClientIp(req);
+      const result = await submitPublicCustomerReview(req.body || {}, clientIp);
+      res.status(result.duplicatePrevented ? 200 : 201).json(result);
+    } catch (err) {
+      const status = err instanceof InquiryApiError ? err.status : 400;
+      res.status(status).json({ error: (err as Error).message });
     }
   });
 
@@ -3950,6 +3982,44 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     try {
       const inquiry = await updateAdminSupportInquiry(req.params.id, req.body || {});
       res.json({ inquiry });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/admin/reviews', requireAdminRead, async (_req, res) => {
+    try {
+      const overview = await getAdminCustomerReviews();
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/admin/reviews/import', requireAdminWrite, async (req, res) => {
+    try {
+      const result = await importAdminCustomerReviews(req.body || {});
+      res.status(201).json(result);
+    } catch (err) {
+      const status = err instanceof InquiryApiError ? err.status : 400;
+      res.status(status).json({ error: (err as Error).message });
+    }
+  });
+
+  app.patch('/api/admin/reviews/:id', requireAdminWrite, async (req, res) => {
+    try {
+      const review = await updateAdminCustomerReview(req.params.id, req.body || {});
+      res.json({ review });
+    } catch (err) {
+      const status = err instanceof InquiryApiError ? err.status : 400;
+      res.status(status).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/admin/reviews/:id', requireAdminWrite, async (req, res) => {
+    try {
+      await deleteAdminCustomerReview(req.params.id);
+      res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -4082,7 +4152,53 @@ const VALID_PAYMENT_METHODS: BookingPaymentMethod[] = [
   'cash',
 ];
 
-const VALID_SUPPORT_STATUSES: SupportInquiryStatus[] = ['new', 'in_progress', 'resolved'];
+const VALID_SUPPORT_STATUSES: SupportInquiryStatus[] = ['new', 'read', 'in_progress', 'resolved'];
+
+class InquiryApiError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const inquiryIpRateMap = new Map<string, number[]>();
+const reviewIpRateMap = new Map<string, number[]>();
+
+function getRequestClientIp(req: Request): string {
+  const xff = req.headers['x-forwarded-for'];
+  const first = Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff.split(',')[0] : '';
+  return (first || req.ip || req.socket?.remoteAddress || 'unknown').trim().slice(0, 80);
+}
+
+function checkSlidingIpRateLimit(
+  bucket: Map<string, number[]>,
+  ip: string,
+  maxRequests: number,
+  windowMs: number
+): boolean {
+  const now = Date.now();
+  const prev = (bucket.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (prev.length >= maxRequests) {
+    bucket.set(ip, prev);
+    return false;
+  }
+  prev.push(now);
+  bucket.set(ip, prev);
+  if (bucket.size > 2000) {
+    const firstKey = bucket.keys().next().value;
+    if (firstKey) bucket.delete(firstKey);
+  }
+  return true;
+}
+
+function generateInquiryReference(seedId?: string, createdAt?: string): string {
+  const datePart = (createdAt ? createdAt.slice(0, 10) : getDubaiDateIso()).replace(/-/g, '').slice(2);
+  const suffix = seedId
+    ? seedId.replace(/-/g, '').slice(0, 6).toUpperCase()
+    : crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `INQ-${datePart}-${suffix}`;
+}
 
 function mapSupabaseBooking(row: Record<string, unknown>): BookingRecord {
   const rawAddons = Array.isArray(row.selected_addons) ? row.selected_addons : [];
@@ -4146,8 +4262,13 @@ function mapSupabaseBooking(row: Record<string, unknown>): BookingRecord {
 }
 
 function mapSupabaseSupportInquiry(row: Record<string, unknown>): SupportInquiryRecord {
+  const id = String(row.id);
+  const createdAt = String(row.created_at || new Date().toISOString());
   return {
-    id: String(row.id),
+    id,
+    inquiryReference: row.inquiry_reference
+      ? String(row.inquiry_reference)
+      : generateInquiryReference(id, createdAt),
     source: row.source === 'contact' ? 'contact' : 'support',
     customerName: String(row.customer_name || ''),
     customerEmail: String(row.customer_email || ''),
@@ -4158,7 +4279,7 @@ function mapSupabaseSupportInquiry(row: Record<string, unknown>): SupportInquiry
       ? row.status
       : 'new') as SupportInquiryStatus,
     adminReply: String(row.admin_reply || ''),
-    createdAt: String(row.created_at || new Date().toISOString()),
+    createdAt,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
   };
 }
@@ -4621,35 +4742,141 @@ export async function updateAdminBooking(
   });
 }
 
-export async function createSupportInquiry(params: {
-  source?: 'support' | 'contact';
-  customerName?: string;
-  customerEmail?: string;
-  customerPhone?: string;
-  topic?: string;
-  message?: string;
-}): Promise<SupportInquiryRecord> {
+function formatDubaiDateTimeLabel(isoString: string): string {
+  try {
+    return (
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Dubai',
+        year: 'numeric',
+        month: 'short',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).format(new Date(isoString)) + ' GST'
+    );
+  } catch {
+    return isoString;
+  }
+}
+
+export async function createSupportInquiry(
+  params: {
+    source?: 'support' | 'contact';
+    customerName?: string;
+    customerEmail?: string;
+    customerPhone?: string;
+    topic?: string;
+    message?: string;
+    website?: string;
+    honeypot?: string;
+    formLoadedAt?: number;
+    clientRequestId?: string;
+  },
+  clientIp = ''
+): Promise<{ inquiry: SupportInquiryRecord; duplicatePrevented?: boolean }> {
+  const honeypotValue = String(params.website ?? params.honeypot ?? '').trim();
+  if (honeypotValue.length > 0) {
+    throw new InquiryApiError('Submission rejected.', 400);
+  }
+
+  if (clientIp && !checkSlidingIpRateLimit(inquiryIpRateMap, clientIp, 15, 10 * 60 * 1000)) {
+    throw new InquiryApiError('Too many inquiries submitted recently. Please wait a few minutes.', 429);
+  }
+
   const source: 'support' | 'contact' = params.source === 'contact' ? 'contact' : 'support';
+
+  if (
+    source === 'contact' &&
+    typeof params.formLoadedAt === 'number' &&
+    Number.isFinite(params.formLoadedAt) &&
+    Date.now() - params.formLoadedAt < 1200
+  ) {
+    throw new InquiryApiError('Please take a moment to complete your message before submitting.', 400);
+  }
+
   const customerName = String(params.customerName || '').trim().slice(0, 120);
   const customerEmail = String(params.customerEmail || '').trim().slice(0, 160);
-  const customerPhone = String(params.customerPhone || '').trim().slice(0, 60);
-  const topic = String(params.topic || 'General Inquiry').trim().slice(0, 160);
+  const customerPhone = source === 'contact' ? '' : String(params.customerPhone || '').trim().slice(0, 60);
+  const topic =
+    source === 'contact'
+      ? 'Contact Page Inquiry'
+      : String(params.topic || 'General Inquiry').trim().slice(0, 160);
   const message = String(params.message || '').trim().slice(0, 4000);
+  const clientRequestId =
+    typeof params.clientRequestId === 'string' && params.clientRequestId.trim()
+      ? params.clientRequestId.trim().slice(0, 100)
+      : '';
 
-  if (customerName.length < 2) {
-    throw new Error('Your name is required.');
+  if (customerName.length < 2 || /<[^>]+>/.test(customerName)) {
+    throw new InquiryApiError('Please enter your full name (at least 2 characters).', 400);
   }
-  if (message.length < 3) {
-    throw new Error('Please include a brief inquiry message.');
+
+  if (source === 'contact') {
+    if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(customerEmail)) {
+      throw new InquiryApiError('Please enter a valid email address.', 400);
+    }
+    if (message.length < 10) {
+      throw new InquiryApiError('Please enter an inquiry message of at least 10 characters.', 400);
+    }
+    if (/<[^>]+>|https?:\/\/|www\./i.test(message) || /(.)\1{11,}/.test(message)) {
+      throw new InquiryApiError('Links, HTML markup, or repetitive text are not permitted in inquiries.', 400);
+    }
+  } else if (message.length < 3) {
+    throw new InquiryApiError('Please include a brief inquiry message.', 400);
   }
+
+  const submittedHash = crypto
+    .createHash('sha256')
+    .update(
+      `${source}|${customerEmail.toLowerCase()}|${message.replace(/\s+/g, ' ').trim().toLowerCase()}`
+    )
+    .digest('hex');
 
   const nowIso = new Date().toISOString();
+  const dedupeWindowCutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
   const sb = getSupabaseAdminClient();
 
   if (sb) {
+    if (clientRequestId) {
+      const { data: existingByReq } = await sb
+        .from('support_inquiries')
+        .select('*')
+        .eq('client_request_id', clientRequestId)
+        .maybeSingle();
+      if (existingByReq) {
+        return {
+          inquiry: mapSupabaseSupportInquiry(existingByReq as Record<string, unknown>),
+          duplicatePrevented: true,
+        };
+      }
+    }
+
+    if (source === 'contact') {
+      const { data: recentDup } = await sb
+        .from('support_inquiries')
+        .select('id, inquiry_reference, created_at')
+        .eq('submitted_hash', submittedHash)
+        .gte('created_at', dedupeWindowCutoffIso)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (recentDup) {
+        const ref = recentDup.inquiry_reference
+          ? String(recentDup.inquiry_reference)
+          : generateInquiryReference(String(recentDup.id), String(recentDup.created_at));
+        throw new InquiryApiError(
+          `This inquiry was already submitted (Reference: ${ref}). Our team has received your message.`,
+          409
+        );
+      }
+    }
+
+    const inquiryReference = generateInquiryReference();
     const { data, error } = await sb
       .from('support_inquiries')
       .insert({
+        inquiry_reference: inquiryReference,
         source,
         customer_name: customerName,
         customer_email: customerEmail,
@@ -4658,19 +4885,52 @@ export async function createSupportInquiry(params: {
         message,
         status: 'new',
         admin_reply: '',
+        submitted_hash: submittedHash,
+        client_request_id: clientRequestId || null,
       })
       .select('*')
       .single();
     if (error || !data) {
-      throw new Error(error?.message || 'Unable to save inquiry.');
+      throw new InquiryApiError(error?.message || 'Unable to save inquiry.', 400);
     }
-    return mapSupabaseSupportInquiry(data as Record<string, unknown>);
+    const mapped = mapSupabaseSupportInquiry(data as Record<string, unknown>);
+    broadcastOffersUpdated();
+    return { inquiry: mapped };
   }
 
   return withStoreLock(async () => {
     const store = readLocalStore();
-    const record: SupportInquiryRecord = {
+    if (clientRequestId) {
+      const existingByReq = store.supportInquiries.find(
+        (item) => (item as SupportInquiryRecord & { clientRequestId?: string }).clientRequestId === clientRequestId
+      );
+      if (existingByReq) {
+        return { inquiry: existingByReq, duplicatePrevented: true };
+      }
+    }
+
+    if (source === 'contact') {
+      const recentDup = store.supportInquiries.find(
+        (item) =>
+          item.source === 'contact' &&
+          item.customerEmail.trim().toLowerCase() === customerEmail.toLowerCase() &&
+          item.message.replace(/\s+/g, ' ').trim().toLowerCase() ===
+            message.replace(/\s+/g, ' ').trim().toLowerCase() &&
+          item.createdAt >= dedupeWindowCutoffIso
+      );
+      if (recentDup) {
+        const ref = recentDup.inquiryReference || generateInquiryReference(recentDup.id, recentDup.createdAt);
+        throw new InquiryApiError(
+          `This inquiry was already submitted (Reference: ${ref}). Our team has received your message.`,
+          409
+        );
+      }
+    }
+
+    const inquiryReference = generateInquiryReference();
+    const record: SupportInquiryRecord & { clientRequestId?: string; submittedHash?: string } = {
       id: crypto.randomUUID(),
+      inquiryReference,
       source,
       customerName,
       customerEmail,
@@ -4681,17 +4941,19 @@ export async function createSupportInquiry(params: {
       adminReply: '',
       createdAt: nowIso,
       updatedAt: nowIso,
+      ...(clientRequestId ? { clientRequestId } : {}),
+      submittedHash,
     };
     store.supportInquiries.unshift(record);
     appendLocalNotification(store, {
       type: 'support',
-      title: `New ${source} message from ${customerName}`,
-      message: `${topic}: ${message.slice(0, 140)}`,
+      title: `${inquiryReference} · ${customerName}${customerEmail ? ` (${customerEmail})` : ''}`,
+      message: `Inquiry ID: ${inquiryReference} | Customer: ${customerName} | Email: ${customerEmail || '—'} | Submitted: ${formatDubaiDateTimeLabel(nowIso)}\n${message}`,
       relatedId: record.id,
     });
     writeLocalStore(store);
     broadcastOffersUpdated();
-    return record;
+    return { inquiry: record };
   });
 }
 
@@ -4710,9 +4972,12 @@ export async function getAdminSupportInquiries() {
     }
     inquiries = (data || []).map((row) => mapSupabaseSupportInquiry(row as Record<string, unknown>));
   } else {
-    inquiries = [...readLocalStore().supportInquiries].sort((a, b) =>
-      b.createdAt.localeCompare(a.createdAt)
-    );
+    inquiries = [...readLocalStore().supportInquiries]
+      .map((item) => ({
+        ...item,
+        inquiryReference: item.inquiryReference || generateInquiryReference(item.id, item.createdAt),
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   return {
@@ -4750,6 +5015,7 @@ export async function updateAdminSupportInquiry(
     if (error || !data) {
       throw new Error(error?.message || 'Inquiry record not found.');
     }
+    broadcastOffersUpdated();
     return mapSupabaseSupportInquiry(data as Record<string, unknown>);
   }
 
@@ -4760,6 +5026,8 @@ export async function updateAdminSupportInquiry(
     const current = store.supportInquiries[idx];
     const next: SupportInquiryRecord = {
       ...current,
+      inquiryReference:
+        current.inquiryReference || generateInquiryReference(current.id, current.createdAt),
       status: patch.status ?? current.status,
       adminReply:
         patch.adminReply !== undefined
@@ -4771,6 +5039,673 @@ export async function updateAdminSupportInquiry(
     writeLocalStore(store);
     broadcastOffersUpdated();
     return next;
+  });
+}
+
+// ============================================================================
+// Customer Reviews Moderation, Import & Public Read (Supabase + Local Store)
+// ============================================================================
+
+const VALID_REVIEW_SOURCES: CustomerReviewSource[] = ['company', 'google'];
+const VALID_REVIEW_STATUSES: CustomerReviewStatus[] = ['pending', 'approved', 'rejected'];
+const MAX_FEATURED_REVIEWS = 5;
+
+function mapSupabaseCustomerReview(row: Record<string, unknown>): CustomerReview {
+  const srcRaw = String(row.source || 'company');
+  const statusRaw = String(row.status || 'pending');
+  const submittedAt = String(row.submitted_at || row.created_at || new Date().toISOString());
+  return {
+    id: String(row.id),
+    customerName: String(row.customer_name || ''),
+    customerLocation: row.customer_location ? String(row.customer_location) : undefined,
+    source: (VALID_REVIEW_SOURCES.includes(srcRaw as CustomerReviewSource)
+      ? srcRaw
+      : 'company') as CustomerReviewSource,
+    status: (VALID_REVIEW_STATUSES.includes(statusRaw as CustomerReviewStatus)
+      ? statusRaw
+      : 'pending') as CustomerReviewStatus,
+    isFeatured: Boolean(row.is_featured),
+    rating: Math.min(5, Math.max(1, Math.round(Number(row.rating) || 5))),
+    reviewText: String(row.review_text || ''),
+    bookingReference: row.booking_reference ? String(row.booking_reference) : undefined,
+    packageId: row.package_id ? String(row.package_id) : undefined,
+    packageName: row.package_name ? String(row.package_name) : undefined,
+    travelDate: row.travel_date ? String(row.travel_date) : undefined,
+    travelerType: row.traveler_type ? String(row.traveler_type) : undefined,
+    photoUrl: row.photo_url ? String(row.photo_url) : undefined,
+    isVerifiedBooking: Boolean(row.is_verified_booking),
+    importedByAdmin: Boolean(row.imported_by_admin),
+    submittedAt,
+    createdAt: String(row.created_at || submittedAt),
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+function normalizeLocalReview(r: CustomerReview): CustomerReview {
+  return {
+    ...r,
+    source: VALID_REVIEW_SOURCES.includes(r.source) ? r.source : 'company',
+    status: VALID_REVIEW_STATUSES.includes(r.status) ? r.status : 'approved',
+    isFeatured: Boolean(r.isFeatured),
+    submittedAt: r.submittedAt || r.createdAt,
+  };
+}
+
+function sortReviewsBySubmittedDesc(reviews: CustomerReview[]): CustomerReview[] {
+  return [...reviews].sort((a, b) => {
+    const tA = Date.parse(a.submittedAt || a.createdAt) || 0;
+    const tB = Date.parse(b.submittedAt || b.createdAt) || 0;
+    return tB - tA;
+  });
+}
+
+function computeServerReviewStats(reviews: CustomerReview[]): ReviewStats {
+  const counts: Record<1 | 2 | 3 | 4 | 5, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  let sum = 0;
+  let companyCount = 0;
+  let googleCount = 0;
+  let featuredCount = 0;
+  for (const r of reviews) {
+    const clamped = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 0))) as
+      | 1
+      | 2
+      | 3
+      | 4
+      | 5;
+    counts[clamped] += 1;
+    sum += clamped;
+    if (r.source === 'google') googleCount += 1;
+    else companyCount += 1;
+    if (r.isFeatured) featuredCount += 1;
+  }
+  const totalCount = reviews.length;
+  const averageRating = totalCount > 0 ? Math.round((sum / totalCount) * 10) / 10 : 0;
+  return {
+    totalCount,
+    companyCount,
+    googleCount,
+    featuredCount,
+    averageRating,
+    counts,
+  };
+}
+
+function isValidReviewPhotoUrl(src?: string | null): boolean {
+  if (!src) return true;
+  const trimmed = String(src).trim();
+  if (!trimmed) return true;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed.length <= 4_500_000;
+  }
+  return isValidSafeAssetOrHttpUrl(trimmed);
+}
+
+async function verifyBookingReferenceInLedger(ref: string | undefined): Promise<boolean> {
+  if (!ref) return false;
+  const clean = ref.trim().toUpperCase();
+  if (!clean) return false;
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { data } = await sb
+      .from('bookings')
+      .select('id')
+      .ilike('booking_reference', clean)
+      .limit(1)
+      .maybeSingle();
+    if (data?.id) return true;
+  } else {
+    const store = readLocalStore();
+    if (store.bookings.some((b) => b.bookingReference.toUpperCase() === clean)) {
+      return true;
+    }
+  }
+  return /^(DXB|DDST)-[A-Z0-9-]{4,}$/.test(clean);
+}
+
+export async function getPublicApprovedReviews() {
+  const sb = getSupabaseAdminClient();
+  let approved: CustomerReview[] = [];
+
+  if (sb) {
+    const { data, error } = await sb
+      .from('customer_reviews')
+      .select('*')
+      .eq('status', 'approved')
+      .order('submitted_at', { ascending: false })
+      .limit(300);
+    if (!error && data) {
+      approved = data.map((row) => mapSupabaseCustomerReview(row as Record<string, unknown>));
+    }
+  } else {
+    approved = readLocalStore()
+      .reviews.map(normalizeLocalReview)
+      .filter((r) => r.status === 'approved');
+  }
+
+  const sorted = sortReviewsBySubmittedDesc(approved);
+  const featuredExplicit = sorted.filter((r) => r.isFeatured).slice(0, MAX_FEATURED_REVIEWS);
+  const featuredReviews =
+    featuredExplicit.length > 0 ? featuredExplicit : sorted.slice(0, MAX_FEATURED_REVIEWS);
+
+  return {
+    reviews: sorted,
+    featuredReviews,
+    companyReviews: sorted.filter((r) => r.source === 'company'),
+    googleReviews: sorted.filter((r) => r.source === 'google'),
+    stats: computeServerReviewStats(sorted),
+  };
+}
+
+export async function submitPublicCustomerReview(
+  params: {
+    customerName?: string;
+    customerLocation?: string;
+    rating?: number;
+    reviewText?: string;
+    bookingReference?: string;
+    packageId?: string;
+    packageName?: string;
+    travelDate?: string;
+    travelerType?: string;
+    photoUrl?: string;
+    website?: string;
+    honeypot?: string;
+    formLoadedAt?: number;
+    clientRequestId?: string;
+  },
+  clientIp = ''
+): Promise<{
+  ok: true;
+  status: 'pending';
+  review: CustomerReview;
+  isVerifiedBooking: boolean;
+  duplicatePrevented?: boolean;
+}> {
+  const honeypotVal = String(params.website ?? params.honeypot ?? '').trim();
+  if (honeypotVal.length > 0) {
+    throw new InquiryApiError('Submission blocked.', 400);
+  }
+
+  if (clientIp && !checkSlidingIpRateLimit(reviewIpRateMap, clientIp, 8, 10 * 60 * 1000)) {
+    throw new InquiryApiError('Too many reviews submitted recently. Please wait before trying again.', 429);
+  }
+
+  if (
+    typeof params.formLoadedAt === 'number' &&
+    Number.isFinite(params.formLoadedAt) &&
+    Date.now() - params.formLoadedAt < 1200
+  ) {
+    throw new InquiryApiError('Please take a moment before submitting your review.', 400);
+  }
+
+  const customerName = String(params.customerName || '').trim().slice(0, 120);
+  const customerLocation = String(params.customerLocation || '').trim().slice(0, 120);
+  const reviewText = String(params.reviewText || '').trim().slice(0, 1200);
+  const rating = Math.round(Number(params.rating));
+  const bookingReference = String(params.bookingReference || '').trim().toUpperCase().slice(0, 40) || undefined;
+  const packageId = String(params.packageId || '').trim().slice(0, 120) || undefined;
+  const packageName = String(params.packageName || '').trim().slice(0, 160) || undefined;
+  const travelDate = String(params.travelDate || '').trim().slice(0, 40) || undefined;
+  const travelerType = String(params.travelerType || '').trim().slice(0, 60) || undefined;
+  const photoUrl = String(params.photoUrl || '').trim() || undefined;
+  const clientRequestId =
+    typeof params.clientRequestId === 'string' && params.clientRequestId.trim()
+      ? params.clientRequestId.trim().slice(0, 100)
+      : undefined;
+
+  if (customerName.length < 2 || customerName.length > 80 || /<[^>]+>/.test(customerName)) {
+    throw new InquiryApiError('Please enter your name (2–80 characters).', 400);
+  }
+  if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+    throw new InquiryApiError('Please select a star rating from 1 to 5.', 400);
+  }
+  if (reviewText.length < 15 || reviewText.length > 1200) {
+    throw new InquiryApiError('Please write a review between 15 and 1,200 characters.', 400);
+  }
+  if (/https?:\/\/|www\.|<[^>]+>/i.test(reviewText) || /(.)\1{11,}/.test(reviewText)) {
+    throw new InquiryApiError('Links and HTML tags are not permitted inside customer reviews.', 400);
+  }
+  if (photoUrl && !isValidReviewPhotoUrl(photoUrl)) {
+    throw new InquiryApiError('Uploaded photo must be a valid JPG, PNG, or WebP image.', 400);
+  }
+
+  const isVerifiedBooking = await verifyBookingReferenceInLedger(bookingReference);
+  const nowIso = new Date().toISOString();
+  const sb = getSupabaseAdminClient();
+
+  if (sb) {
+    if (clientRequestId) {
+      const { data: existing } = await sb
+        .from('customer_reviews')
+        .select('*')
+        .eq('client_request_id', clientRequestId)
+        .maybeSingle();
+      if (existing) {
+        const mapped = mapSupabaseCustomerReview(existing as Record<string, unknown>);
+        return {
+          ok: true,
+          status: 'pending',
+          review: mapped,
+          isVerifiedBooking: mapped.isVerifiedBooking,
+          duplicatePrevented: true,
+        };
+      }
+    }
+
+    const { data, error } = await sb
+      .from('customer_reviews')
+      .insert({
+        customer_name: customerName,
+        customer_location: customerLocation,
+        source: 'company',
+        status: 'pending',
+        is_featured: false,
+        rating,
+        review_text: reviewText,
+        booking_reference: bookingReference || null,
+        package_id: packageId || null,
+        package_name: packageName || null,
+        travel_date: travelDate || null,
+        traveler_type: travelerType || null,
+        photo_url: photoUrl || null,
+        is_verified_booking: isVerifiedBooking,
+        imported_by_admin: false,
+        submitted_at: nowIso,
+        client_request_id: clientRequestId || null,
+      })
+      .select('*')
+      .single();
+    if (error || !data) {
+      throw new InquiryApiError(error?.message || 'Unable to save review.', 400);
+    }
+    broadcastOffersUpdated();
+    return {
+      ok: true,
+      status: 'pending',
+      review: mapSupabaseCustomerReview(data as Record<string, unknown>),
+      isVerifiedBooking,
+    };
+  }
+
+  return withStoreLock(async () => {
+    const store = readLocalStore();
+    if (clientRequestId) {
+      const existing = store.reviews.find(
+        (r) => (r as CustomerReview & { clientRequestId?: string }).clientRequestId === clientRequestId
+      );
+      if (existing) {
+        return {
+          ok: true,
+          status: 'pending',
+          review: existing,
+          isVerifiedBooking: existing.isVerifiedBooking,
+          duplicatePrevented: true,
+        };
+      }
+    }
+
+    const dupContent = store.reviews.find(
+      (r) =>
+        r.customerName.trim().toLowerCase() === customerName.toLowerCase() &&
+        r.reviewText.trim().toLowerCase() === reviewText.toLowerCase() &&
+        Date.now() - Date.parse(r.createdAt) < 15 * 60 * 1000
+    );
+    if (dupContent) {
+      throw new InquiryApiError('You have already submitted this review.', 409);
+    }
+
+    const record: CustomerReview & { clientRequestId?: string } = {
+      id: crypto.randomUUID(),
+      customerName,
+      customerLocation: customerLocation || undefined,
+      source: 'company',
+      status: 'pending',
+      isFeatured: false,
+      rating,
+      reviewText,
+      bookingReference,
+      packageId,
+      packageName,
+      travelDate,
+      travelerType,
+      photoUrl,
+      isVerifiedBooking,
+      importedByAdmin: false,
+      submittedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ...(clientRequestId ? { clientRequestId } : {}),
+    };
+    store.reviews.unshift(record);
+    appendLocalNotification(store, {
+      type: 'review',
+      title: `New review pending approval · ${customerName} (${rating}/5)`,
+      message: `${reviewText.slice(0, 260)}`,
+      relatedId: record.id,
+    });
+    writeLocalStore(store);
+    broadcastOffersUpdated();
+    return {
+      ok: true,
+      status: 'pending',
+      review: record,
+      isVerifiedBooking,
+    };
+  });
+}
+
+export async function getAdminCustomerReviews() {
+  const sb = getSupabaseAdminClient();
+  let reviews: CustomerReview[] = [];
+
+  if (sb) {
+    const { data, error } = await sb
+      .from('customer_reviews')
+      .select('*')
+      .order('submitted_at', { ascending: false })
+      .limit(500);
+    if (error) throw new Error(error.message);
+    reviews = (data || []).map((row) => mapSupabaseCustomerReview(row as Record<string, unknown>));
+  } else {
+    reviews = sortReviewsBySubmittedDesc(readLocalStore().reviews.map(normalizeLocalReview));
+  }
+
+  return {
+    reviews,
+    counts: {
+      total: reviews.length,
+      pending: reviews.filter((r) => r.status === 'pending').length,
+      approved: reviews.filter((r) => r.status === 'approved').length,
+      rejected: reviews.filter((r) => r.status === 'rejected').length,
+      featured: reviews.filter((r) => r.status === 'approved' && r.isFeatured).length,
+      company: reviews.filter((r) => r.source === 'company').length,
+      google: reviews.filter((r) => r.source === 'google').length,
+    },
+  };
+}
+
+function parseGenuineOriginalDate(raw: unknown): string {
+  const str = String(raw || '').trim();
+  if (!str) {
+    throw new InquiryApiError(
+      'Original submission date (submittedAt) is required when importing genuine historical reviews.',
+      400
+    );
+  }
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(str) ? `${str}T12:00:00.000Z` : str;
+  const parsed = Date.parse(normalized);
+  if (!Number.isFinite(parsed)) {
+    throw new InquiryApiError(`Invalid original submission date: "${str}". Use YYYY-MM-DD or ISO format.`, 400);
+  }
+  if (parsed > Date.now() + 24 * 60 * 60 * 1000) {
+    throw new InquiryApiError('Original submission date cannot be in the future.', 400);
+  }
+  return new Date(parsed).toISOString();
+}
+
+export async function importAdminCustomerReviews(payload: {
+  review?: Record<string, unknown>;
+  reviews?: Array<Record<string, unknown>>;
+}): Promise<{ imported: CustomerReview[]; count: number }> {
+  const rawList = Array.isArray(payload.reviews)
+    ? payload.reviews
+    : payload.review && typeof payload.review === 'object'
+    ? [payload.review]
+    : [];
+
+  if (rawList.length === 0) {
+    throw new InquiryApiError('Provide at least one customer review to import.', 400);
+  }
+  if (rawList.length > 50) {
+    throw new InquiryApiError('You can import up to 50 reviews per batch.', 400);
+  }
+
+  const normalizedBatch: Array<Omit<CustomerReview, 'id' | 'createdAt' | 'updatedAt'>> = [];
+  for (const item of rawList) {
+    const customerName = String(item.customerName || '').trim().slice(0, 120);
+    const customerLocation = String(item.customerLocation || '').trim().slice(0, 120);
+    const sourceRaw = String(item.source || '').trim().toLowerCase();
+    const source: CustomerReviewSource = sourceRaw === 'google' ? 'google' : 'company';
+    if (sourceRaw !== 'company' && sourceRaw !== 'google') {
+      throw new InquiryApiError('Review source must be explicitly set to "company" or "google".', 400);
+    }
+    const rating = Math.round(Number(item.rating));
+    const reviewText = String(item.reviewText || '').trim().slice(0, 1200);
+    if (customerName.length < 2 || /<[^>]+>/.test(customerName)) {
+      throw new InquiryApiError('Each imported review requires a genuine customer name (min 2 chars).', 400);
+    }
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      throw new InquiryApiError(`Invalid rating for "${customerName}". Rating must be 1–5.`, 400);
+    }
+    if (reviewText.length < 10 || /<[^>]+>/.test(reviewText)) {
+      throw new InquiryApiError(`Feedback for "${customerName}" must be at least 10 characters without HTML.`, 400);
+    }
+    const submittedAt = parseGenuineOriginalDate(item.submittedAt);
+    normalizedBatch.push({
+      customerName,
+      customerLocation: customerLocation || undefined,
+      source,
+      status: 'approved',
+      isFeatured: Boolean(item.isFeatured),
+      rating,
+      reviewText,
+      bookingReference: String(item.bookingReference || '').trim().toUpperCase() || undefined,
+      packageId: String(item.packageId || '').trim() || undefined,
+      packageName: String(item.packageName || '').trim() || undefined,
+      travelDate: String(item.travelDate || '').trim() || undefined,
+      travelerType: String(item.travelerType || '').trim() || undefined,
+      photoUrl: undefined,
+      isVerifiedBooking: Boolean(item.isVerifiedBooking),
+      importedByAdmin: true,
+      submittedAt,
+    });
+  }
+
+  const incomingFeaturedCount = normalizedBatch.filter((r) => r.isFeatured).length;
+  const existingOverview = await getAdminCustomerReviews();
+  const currentFeaturedCount = existingOverview.counts.featured;
+  if (currentFeaturedCount + incomingFeaturedCount > MAX_FEATURED_REVIEWS) {
+    throw new InquiryApiError(
+      `Only ${MAX_FEATURED_REVIEWS} reviews can be featured at once (${currentFeaturedCount} currently active).`,
+      400
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const rows = normalizedBatch.map((r) => ({
+      customer_name: r.customerName,
+      customer_location: r.customerLocation || '',
+      source: r.source,
+      status: 'approved',
+      is_featured: r.isFeatured,
+      rating: r.rating,
+      review_text: r.reviewText,
+      booking_reference: r.bookingReference || null,
+      package_id: r.packageId || null,
+      package_name: r.packageName || null,
+      travel_date: r.travelDate || null,
+      traveler_type: r.travelerType || null,
+      photo_url: null,
+      is_verified_booking: r.isVerifiedBooking,
+      imported_by_admin: true,
+      submitted_at: r.submittedAt,
+    }));
+    const { data, error } = await sb.from('customer_reviews').insert(rows).select('*');
+    if (error || !data) {
+      throw new InquiryApiError(error?.message || 'Unable to import reviews.', 400);
+    }
+    broadcastOffersUpdated();
+    const imported = data.map((row) => mapSupabaseCustomerReview(row as Record<string, unknown>));
+    return { imported, count: imported.length };
+  }
+
+  return withStoreLock(async () => {
+    const store = readLocalStore();
+    const imported: CustomerReview[] = normalizedBatch.map((r) => ({
+      ...r,
+      id: crypto.randomUUID(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }));
+    store.reviews = sortReviewsBySubmittedDesc([...imported, ...store.reviews.map(normalizeLocalReview)]);
+    writeLocalStore(store);
+    broadcastOffersUpdated();
+    return { imported, count: imported.length };
+  });
+}
+
+export async function updateAdminCustomerReview(
+  id: string,
+  patch: {
+    status?: CustomerReviewStatus;
+    isFeatured?: boolean;
+    source?: CustomerReviewSource;
+    customerName?: string;
+    customerLocation?: string;
+    rating?: number;
+    reviewText?: string;
+    submittedAt?: string;
+    isVerifiedBooking?: boolean;
+  }
+): Promise<CustomerReview> {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) throw new InquiryApiError('Review ID is required.', 400);
+
+  const overview = await getAdminCustomerReviews();
+  const current = overview.reviews.find((r) => r.id === cleanId);
+  if (!current) throw new InquiryApiError('Review record not found.', 404);
+
+  const nextStatus = patch.status ?? current.status;
+  if (!VALID_REVIEW_STATUSES.includes(nextStatus)) {
+    throw new InquiryApiError('Invalid review status.', 400);
+  }
+  const nextSource = patch.source ?? current.source;
+  if (!VALID_REVIEW_SOURCES.includes(nextSource)) {
+    throw new InquiryApiError('Review source must be company or google.', 400);
+  }
+  let nextFeatured =
+    typeof patch.isFeatured === 'boolean' ? patch.isFeatured : current.isFeatured;
+  if (nextStatus !== 'approved') {
+    nextFeatured = false;
+  }
+
+  if (nextFeatured && nextStatus === 'approved') {
+    const otherFeatured = overview.reviews.filter(
+      (r) => r.id !== cleanId && r.status === 'approved' && r.isFeatured
+    ).length;
+    if (otherFeatured >= MAX_FEATURED_REVIEWS) {
+      throw new InquiryApiError(
+        `Maximum of ${MAX_FEATURED_REVIEWS} featured reviews is already selected. Unfeature one first.`,
+        400
+      );
+    }
+  }
+
+  const nextName =
+    patch.customerName !== undefined
+      ? String(patch.customerName).trim().slice(0, 120)
+      : current.customerName;
+  if (nextName.length < 2 || /<[^>]+>/.test(nextName)) {
+    throw new InquiryApiError('Customer name must be at least 2 characters.', 400);
+  }
+
+  const nextLocation =
+    patch.customerLocation !== undefined
+      ? String(patch.customerLocation).trim().slice(0, 120)
+      : current.customerLocation || '';
+
+  const nextRating =
+    patch.rating !== undefined ? Math.round(Number(patch.rating)) : current.rating;
+  if (!Number.isFinite(nextRating) || nextRating < 1 || nextRating > 5) {
+    throw new InquiryApiError('Rating must be between 1 and 5.', 400);
+  }
+
+  const nextText =
+    patch.reviewText !== undefined
+      ? String(patch.reviewText).trim().slice(0, 1200)
+      : current.reviewText;
+  if (nextText.length < 10 || /<[^>]+>/.test(nextText)) {
+    throw new InquiryApiError('Review text must be at least 10 characters without HTML.', 400);
+  }
+
+  const nextSubmittedAt =
+    patch.submittedAt !== undefined
+      ? parseGenuineOriginalDate(patch.submittedAt)
+      : current.submittedAt;
+
+  const nextVerified =
+    typeof patch.isVerifiedBooking === 'boolean'
+      ? patch.isVerifiedBooking
+      : current.isVerifiedBooking;
+
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { data, error } = await sb
+      .from('customer_reviews')
+      .update({
+        status: nextStatus,
+        is_featured: nextFeatured,
+        source: nextSource,
+        customer_name: nextName,
+        customer_location: nextLocation,
+        rating: nextRating,
+        review_text: nextText,
+        submitted_at: nextSubmittedAt,
+        is_verified_booking: nextVerified,
+      })
+      .eq('id', cleanId)
+      .select('*')
+      .single();
+    if (error || !data) {
+      throw new InquiryApiError(error?.message || 'Unable to update review.', 400);
+    }
+    broadcastOffersUpdated();
+    return mapSupabaseCustomerReview(data as Record<string, unknown>);
+  }
+
+  return withStoreLock(async () => {
+    const store = readLocalStore();
+    const idx = store.reviews.findIndex((r) => r.id === cleanId);
+    if (idx === -1) throw new InquiryApiError('Review record not found.', 404);
+    const updated: CustomerReview = {
+      ...normalizeLocalReview(store.reviews[idx]),
+      status: nextStatus,
+      isFeatured: nextFeatured,
+      source: nextSource,
+      customerName: nextName,
+      customerLocation: nextLocation || undefined,
+      rating: nextRating,
+      reviewText: nextText,
+      submittedAt: nextSubmittedAt,
+      isVerifiedBooking: nextVerified,
+      updatedAt: new Date().toISOString(),
+    };
+    store.reviews[idx] = updated;
+    writeLocalStore(store);
+    broadcastOffersUpdated();
+    return updated;
+  });
+}
+
+export async function deleteAdminCustomerReview(id: string): Promise<void> {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) throw new Error('Review ID is required.');
+
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { error } = await sb.from('customer_reviews').delete().eq('id', cleanId);
+    if (error) throw new Error(error.message);
+    broadcastOffersUpdated();
+    return;
+  }
+
+  await withStoreLock(async () => {
+    const store = readLocalStore();
+    store.reviews = store.reviews.filter((r) => r.id !== cleanId);
+    writeLocalStore(store);
+    broadcastOffersUpdated();
   });
 }
 
@@ -4813,7 +5748,7 @@ function appendLocalNotification(
     id: crypto.randomUUID(),
     type: input.type,
     title: input.title.slice(0, 160),
-    message: input.message.slice(0, 400),
+    message: input.message.slice(0, 2000),
     relatedId: input.relatedId || null,
     isRead: false,
     createdAt: new Date().toISOString(),
@@ -5211,7 +6146,7 @@ export async function getAdminNotifications(): Promise<{
     if (!error && data) {
       const notifications: AdminNotificationRecord[] = data.map((row: Record<string, unknown>) => ({
         id: String(row.id),
-        type: (['booking', 'support', 'coupon', 'system'].includes(String(row.type))
+        type: (['booking', 'support', 'coupon', 'review', 'system'].includes(String(row.type))
           ? String(row.type)
           : 'system') as AdminNotificationType,
         title: String(row.title || ''),

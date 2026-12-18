@@ -258,9 +258,9 @@ export function Header() {
               <img
                 src={siteSettings.logoUrl}
                 alt={siteSettings.brandName}
-                className="h-8 w-8 rounded-md object-cover"
+                className="h-7 w-7 sm:h-8 sm:w-8 rounded-md object-cover"
               />
-              <span className="font-display text-xl sm:text-2xl font-semibold tracking-tight leading-none">
+              <span className="font-display text-[15px] sm:text-[17px] font-semibold tracking-[-0.02em] leading-none">
                 {siteSettings.brandName === 'Dubai Desert Safari Tours'
                   ? 'Dubai Desert Safari'
                   : siteSettings.brandName}
@@ -269,6 +269,7 @@ export function Header() {
           ) : (
             <BrandLogo
               tone={solidHeader ? 'dark' : 'light'}
+              size="sm"
               label={
                 siteSettings.brandName === 'Dubai Desert Safari Tours'
                   ? 'Dubai Desert Safari'

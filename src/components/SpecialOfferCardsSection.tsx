@@ -17,10 +17,11 @@ function OfferCardItem({ offer, previewMode = false }: { offer: DynamicOffer; pr
   const countdownTarget = getOfferExpiryIso(offer);
   const countdown = useDubaiCountdown(countdownTarget);
 
-  const pkg =
+  const explicitPkg =
     packages.find((p) => p.id === offer.packageId) ||
     packages.find((p) => offer.rules.allowedPackageIds.includes(p.id)) ||
-    packages[0];
+    null;
+  const pkg = explicitPkg || packages[0];
 
   const cardImage = offer.bannerImageUrl || pkg?.coverImage || '';
   const pkgRates = pkg ? calculatePackagePricing(pkg) : null;
@@ -40,11 +41,15 @@ function OfferCardItem({ offer, previewMode = false }: { offer: DynamicOffer; pr
 
   const bookUrl =
     offer.ctaUrl ||
-    `/booking?package=${encodeURIComponent(
-      (pkg?.slug || 'evening-safari').replace(/^\//, '')
-    )}&offer=${encodeURIComponent(offer.id)}${
-      offer.couponCode ? `&coupon=${encodeURIComponent(offer.couponCode)}` : ''
-    }`;
+    (explicitPkg
+      ? `/booking?package=${encodeURIComponent(
+          explicitPkg.slug.replace(/^\//, '')
+        )}&offer=${encodeURIComponent(offer.id)}${
+          offer.couponCode ? `&coupon=${encodeURIComponent(offer.couponCode)}` : ''
+        }`
+      : `/booking?offer=${encodeURIComponent(offer.id)}${
+          offer.couponCode ? `&coupon=${encodeURIComponent(offer.couponCode)}` : ''
+        }`);
 
   return (
     <article className="card-depth-lift group flex flex-col justify-between overflow-hidden rounded-xl border border-[#D2C0A4] bg-white shadow-xs hover:border-[#B8531E]">
@@ -86,10 +91,10 @@ function OfferCardItem({ offer, previewMode = false }: { offer: DynamicOffer; pr
               {offer.badge}
             </p>
           )}
-          <h3 className="mt-1 font-display text-xl font-semibold text-[#141210]">
+          <h3 className="mt-1 font-display text-[1.0625rem] sm:text-[1.125rem] font-medium leading-snug text-[#141210]">
             {offer.title}
           </h3>
-          <p className="mt-2 text-sm leading-relaxed text-[#5D554B]">{offer.subtitle}</p>
+          <p className="mt-2 text-[14px] leading-relaxed text-[#5D554B]">{offer.subtitle}</p>
 
           <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-[#5D554B]">
             <span className="inline-flex items-center gap-1">
@@ -200,11 +205,18 @@ export function SpecialOfferCardsSection() {
   return (
     <section ref={sectionRef} className="border-y border-[#E5DAC8] bg-[#F2ECE1] py-20 sm:py-24 overflow-x-clip">
       <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
-        <div data-scroll-reveal className="reveal-3d max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+        <div className="max-w-xl">
+          <p
+            data-scroll-reveal
+            className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+          >
             {t.sections.offersEyebrow}
           </p>
-          <h2 className="mt-2 font-display text-2xl sm:text-3xl lg:text-[2.45rem] font-semibold tracking-tight text-[#141210]">
+          <h2
+            data-scroll-reveal
+            data-reveal-delay="60"
+            className="reveal-3d mt-2 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210] [text-wrap:balance]"
+          >
             {t.sections.offersTitle}
           </h2>
         </div>

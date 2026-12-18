@@ -34,14 +34,14 @@ export function Footer() {
                   <img
                     src={siteSettings.logoUrl}
                     alt={siteSettings.brandName}
-                    className="h-9 w-9 rounded-md object-cover"
+                    className="h-8 w-8 sm:h-9 sm:w-9 rounded-md object-cover"
                   />
-                  <span className="font-display text-2xl font-semibold text-white">
+                  <span className="font-display text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-white">
                     {siteSettings.brandName}
                   </span>
                 </>
               ) : (
-                <BrandLogo tone="light" label={siteSettings.brandName} showFullTitle />
+                <BrandLogo tone="light" size="md" label={siteSettings.brandName} showFullTitle />
               )}
             </Link>
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-[#B9AEA0]">

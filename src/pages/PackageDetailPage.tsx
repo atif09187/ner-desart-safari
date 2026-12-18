@@ -130,15 +130,17 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
   useScrollReveal(pageRef, [rawPkg.id, language]);
 
   return (
-    <div ref={pageRef} className="bg-[#FAF7F2]">
+    <div ref={pageRef} className="bg-[#FAF7F2] overflow-x-clip">
       {/* Package Hero */}
       <section className="relative bg-[#141210] pt-28 pb-16 sm:pb-20 text-white overflow-hidden">
-        <OptimizedImage
-          src={pkg.coverImage}
-          alt={pkg.coverAlt}
-          fetchPriority="high"
-          className="absolute inset-0 h-full w-full object-cover opacity-35"
-        />
+        <div data-parallax="12" className="absolute inset-0">
+          <OptimizedImage
+            src={pkg.coverImage}
+            alt={pkg.coverAlt}
+            fetchPriority="high"
+            className="h-full w-full object-cover opacity-35 scale-[1.06]"
+          />
+        </div>
         <div
           aria-hidden="true"
           className="absolute inset-0 bg-gradient-to-t from-[#141210] via-[#141210]/70 to-[#141210]/60"
@@ -161,13 +163,13 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
             <span className="text-white">{pkg.name}</span>
           </nav>
 
-          <p className="mt-6 text-xs font-semibold uppercase tracking-[0.2em] text-[#E4B36C]">
+          <p className="mt-6 text-[11px] font-semibold uppercase tracking-[0.22em] text-[#E4B36C]">
             {pkg.eyebrow}
           </p>
-          <h1 className="mt-2 font-display text-3xl sm:text-4xl lg:text-[3rem] font-semibold tracking-tight text-white [text-wrap:balance]">
+          <h1 className="mt-2 max-w-2xl font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold leading-[1.18] tracking-tight text-white [text-wrap:balance]">
             {pkg.name}
           </h1>
-          <p className="mt-4 max-w-2xl text-base sm:text-lg leading-relaxed text-[#E7DED2]">
+          <p className="mt-4 max-w-xl text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#E7DED2]">
             {pkg.shortDescription}
           </p>
 
@@ -197,7 +199,7 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
           <div className="lg:col-span-7 xl:col-span-8 space-y-12">
             {/* Image Gallery */}
             <div data-scroll-reveal className="reveal-img-left">
-              <div className="img-reveal aspect-[16/10] w-full overflow-hidden rounded-xl bg-[#221E1A] shadow-md">
+              <div className="img-reveal img-hover-zoom aspect-[16/10] w-full overflow-hidden rounded-xl bg-[#221E1A] shadow-md">
                 <OptimizedImage
                   src={pkg.galleryImages[activePhoto]?.src || pkg.coverImage}
                   alt={pkg.galleryImages[activePhoto]?.alt || pkg.coverAlt}
@@ -232,18 +234,29 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
 
             {/* Overview with H2/H3 Editorial Structure */}
             <div>
-              <h2 className="font-display text-2xl sm:text-[1.7rem] font-semibold text-[#141210]">
+              <h2
+                data-scroll-reveal
+                className="reveal-3d font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]"
+              >
                 {pkg.name}
               </h2>
-              <p className="mt-4 text-base leading-relaxed text-[#5D554B]">{pkg.fullDescription}</p>
+              <p
+                data-scroll-reveal
+                data-reveal-delay="60"
+                className="reveal-3d mt-4 max-w-2xl text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#5D554B]"
+              >
+                {pkg.fullDescription}
+              </p>
               {pkg.seoSections && pkg.seoSections.length > 0 && (
                 <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2">
-                  {pkg.seoSections.map((sec) => (
+                  {pkg.seoSections.map((sec, idx) => (
                     <div
                       key={sec.heading}
-                      className="rounded-xl border border-[#E5DAC8] bg-white p-5"
+                      data-scroll-reveal
+                      data-reveal-delay={idx * 70}
+                      className="reveal-3d card-depth-lift rounded-xl border border-[#E5DAC8] bg-white p-5"
                     >
-                      <h3 className="font-display text-xl font-semibold text-[#141210]">
+                      <h3 className="font-display text-[1.0625rem] sm:text-[1.125rem] font-medium leading-snug text-[#141210]">
                         {sec.heading}
                       </h3>
                       <p className="mt-2 text-sm leading-relaxed text-[#5D554B]">{sec.body}</p>
@@ -255,8 +268,8 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
 
             {/* Included vs Excluded */}
             <div className="grid grid-cols-1 gap-8 border-t border-[#E5DAC8] pt-10 md:grid-cols-2">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-[#141210]">
+              <div data-scroll-reveal className="reveal-left">
+                <h2 className="font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
                   {t.packageDetail.includedTitle}
                 </h2>
                 <ul className="mt-4 space-y-3">
@@ -269,8 +282,8 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
                 </ul>
               </div>
 
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-[#141210]">
+              <div data-scroll-reveal data-reveal-delay="80" className="reveal-right">
+                <h2 className="font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
                   {t.packageDetail.excludedTitle}
                 </h2>
                 <ul className="mt-4 space-y-3">
@@ -285,8 +298,8 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
             </div>
 
             {/* Food & Refreshments */}
-            <div className="border-t border-[#E5DAC8] pt-10">
-              <h2 className="flex items-center gap-2.5 font-display text-2xl font-semibold text-[#141210]">
+            <div data-scroll-reveal className="reveal-3d border-t border-[#E5DAC8] pt-10">
+              <h2 className="flex items-center gap-2.5 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
                 <Utensils className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
                 <span>{t.packageDetail.diningTitle}</span>
               </h2>
@@ -302,15 +315,17 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
 
             {/* Itinerary Timeline */}
             {pkg.itinerary && pkg.itinerary.length > 0 && (
-              <div className="border-t border-[#E5DAC8] pt-10">
-                <h2 className="font-display text-2xl font-semibold text-[#141210]">
+              <div data-scroll-reveal className="reveal-3d border-t border-[#E5DAC8] pt-10">
+                <h2 className="font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
                   {t.packageDetail.itineraryTitle}
                 </h2>
                 <ol className="mt-5 divide-y divide-[#E5DAC8] rounded-xl border border-[#E5DAC8] bg-white">
-                  {pkg.itinerary.map((stop) => (
+                  {pkg.itinerary.map((stop, idx) => (
                     <li
                       key={`${stop.time}-${stop.activity}`}
-                      className="flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:items-center sm:gap-6"
+                      data-scroll-reveal
+                      data-reveal-delay={idx * 45}
+                      className="reveal-3d flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:items-center sm:gap-6"
                     >
                       <span className="w-40 shrink-0 text-xs font-semibold text-[#B8531E] tabular-nums">
                         {stop.time}
@@ -324,8 +339,8 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
 
             {/* Important Information */}
             {pkg.importantInfo && pkg.importantInfo.length > 0 && (
-              <div className="border-t border-[#E5DAC8] pt-10">
-                <h2 className="flex items-center gap-2.5 font-display text-2xl font-semibold text-[#141210]">
+              <div data-scroll-reveal className="reveal-3d border-t border-[#E5DAC8] pt-10">
+                <h2 className="flex items-center gap-2.5 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
                   <AlertCircle className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
                   <span>{t.packageDetail.importantInfoTitle}</span>
                 </h2>
@@ -346,19 +361,24 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
             {/* Optional Add-Ons */}
             {pkg.addOns.length > 0 && (
               <div className="border-t border-[#E5DAC8] pt-10">
-                <h2 className="font-display text-2xl font-semibold text-[#141210]">
+                <h2
+                  data-scroll-reveal
+                  className="reveal-3d font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]"
+                >
                   {t.packageDetail.addOnsTitle}
                 </h2>
                 <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {pkg.addOns.map((rawAddon) => {
+                  {pkg.addOns.map((rawAddon, idx) => {
                     const addon = getLocalizedAddOn(rawAddon, language);
                     return (
                       <div
                         key={addon.id}
-                        className="rounded-xl border border-[#E5DAC8] bg-white p-4"
+                        data-scroll-reveal
+                        data-reveal-delay={idx * 65}
+                        className="reveal-zoom card-depth-lift rounded-xl border border-[#E5DAC8] bg-white p-4"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="font-sans text-sm font-semibold text-[#141210]">
+                          <h3 className="font-sans text-[15px] font-medium text-[#141210]">
                             {addon.name}
                           </h3>
                           <span className="text-xs font-semibold text-[#B8531E] tabular-nums whitespace-nowrap">
@@ -379,7 +399,10 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
             {/* Package FAQs */}
             {pkg.faqs.length > 0 && (
               <div className="border-t border-[#E5DAC8] pt-10">
-                <h2 className="font-display text-2xl font-semibold text-[#141210] mb-5">
+                <h2
+                  data-scroll-reveal
+                  className="reveal-3d font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210] mb-5"
+                >
                   {t.packageDetail.faqTitle}
                 </h2>
                 <FaqAccordion items={pkg.faqs} />
@@ -409,9 +432,9 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
 
             {/* Internal Links Across All Evening Desert Safari Packages & Related Activities */}
             {isEveningSafari && (
-              <div className="border-t border-[#E5DAC8] pt-10 space-y-8">
+              <div data-scroll-reveal className="reveal-3d border-t border-[#E5DAC8] pt-10 space-y-8">
                 <div>
-                  <h2 className="font-display text-2xl font-semibold text-[#141210]">
+                  <h2 className="font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
                     {t.packagesPage.filterEvening}
                   </h2>
                   <ul className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -443,7 +466,7 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
                 </div>
 
                 <div>
-                  <h3 className="font-display text-xl font-semibold text-[#141210]">
+                  <h3 className="font-display text-[1.0625rem] sm:text-[1.125rem] font-medium text-[#141210]">
                     {t.sections.experiencesTitle}
                   </h3>
                   <ul className="mt-3 flex flex-wrap gap-2.5">
@@ -670,7 +693,7 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
 
         {/* Related Packages */}
         <div className="mt-20 border-t border-[#E5DAC8] pt-14 overflow-x-clip">
-          <h2 data-scroll-reveal className="reveal-3d font-display text-2xl sm:text-[1.7rem] font-semibold text-[#141210]">
+          <h2 data-scroll-reveal className="reveal-3d font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium leading-[1.2] text-[#141210]">
             {t.common.exploreMorePackages}
           </h2>
           <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">

@@ -1,7 +1,9 @@
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import { LanguageCode } from '../i18n/translations';
+import { useScrollReveal } from '../utils/scroll-reveal';
 
 interface LegalPageProps {
   type: 'privacy' | 'terms' | 'cancellation';
@@ -187,11 +189,14 @@ const LEGAL_COPY: Record<LanguageCode, Record<'privacy' | 'terms' | 'cancellatio
 export function LegalPage({ type }: LegalPageProps) {
   const { t, language } = useLanguage();
   const { siteSettings } = useSiteData();
+  const pageRef = useRef<HTMLDivElement>(null);
   const doc = LEGAL_COPY[language]?.[type] || LEGAL_COPY.en[type];
 
+  useScrollReveal(pageRef, [type, language]);
+
   return (
-    <div className="bg-[#FAF7F2] pt-28 pb-24">
-      <div className="mx-auto max-w-[880px] px-5 sm:px-8 lg:px-12">
+    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24 overflow-x-clip">
+      <div className="mx-auto max-w-[780px] px-5 sm:px-8 lg:px-12">
         <nav aria-label="Breadcrumb" className="text-xs font-medium text-[#5D554B]">
           <Link to="/" className="hover:text-[#141210]">
             {t.nav.home}
@@ -202,19 +207,41 @@ export function LegalPage({ type }: LegalPageProps) {
           <span className="text-[#141210]">{doc.title}</span>
         </nav>
 
-        <p className="mt-6 text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+        <p
+          data-scroll-reveal
+          className="reveal-3d mt-6 text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+        >
           {doc.eyebrow}
         </p>
-        <h1 className="mt-2 font-display text-3xl sm:text-[2.45rem] font-semibold tracking-tight text-[#141210]">
+        <h1
+          data-scroll-reveal
+          data-reveal-delay="60"
+          className="reveal-3d mt-2 font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold leading-[1.18] tracking-tight text-[#141210]"
+        >
           {doc.title}
         </h1>
-        <p className="mt-2 text-xs font-medium text-[#5D554B]">{t.legalPage.lastUpdated}</p>
+        <p
+          data-scroll-reveal
+          data-reveal-delay="120"
+          className="reveal-3d mt-2 text-xs font-medium text-[#5D554B]"
+        >
+          {t.legalPage.lastUpdated}
+        </p>
 
         <div className="mt-10 space-y-8 border-t border-[#E5DAC8] pt-8">
-          {doc.sections.map((sec) => (
-            <section key={sec.heading}>
-              <h2 className="font-display text-2xl font-semibold text-[#141210]">{sec.heading}</h2>
-              <p className="mt-2.5 text-sm sm:text-base leading-relaxed text-[#5D554B]">{sec.body}</p>
+          {doc.sections.map((sec, idx) => (
+            <section
+              key={sec.heading}
+              data-scroll-reveal
+              data-reveal-delay={idx * 70}
+              className="reveal-3d"
+            >
+              <h2 className="font-display text-[1.25rem] sm:text-[1.5rem] font-medium leading-snug text-[#141210]">
+                {sec.heading}
+              </h2>
+              <p className="mt-2.5 text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#5D554B]">
+                {sec.body}
+              </p>
             </section>
           ))}
         </div>

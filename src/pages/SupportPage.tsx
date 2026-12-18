@@ -18,10 +18,12 @@ import { SupportConversation, SupportMessage } from '../types/site';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
 import { isValidEmail } from '../utils/pricing-engine';
 import { CustomSelect } from '../components/CustomSelect';
+import { useScrollReveal } from '../utils/scroll-reveal';
 
 export function SupportPage() {
   const { t, language } = useLanguage();
   const { siteSettings, buildWhatsAppUrl } = useSiteData();
+  const pageRef = useRef<HTMLDivElement>(null);
   const [conversation, setConversation] = useState<SupportConversation | null>(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -148,8 +150,10 @@ export function SupportPage() {
       : undefined
   );
 
+  useScrollReveal(pageRef, [Boolean(conversation), language]);
+
   return (
-    <div className="bg-[#FAF7F2] pt-28 pb-24 min-h-screen">
+    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24 min-h-screen overflow-x-clip">
       <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <nav aria-label="Breadcrumb" className="text-xs font-medium text-[#5D554B]">
@@ -172,15 +176,26 @@ export function SupportPage() {
         </div>
 
         {/* Page Title */}
-        <div className="mt-6 max-w-3xl">
-          <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+        <div className="mt-6 max-w-xl">
+          <p
+            data-scroll-reveal
+            className="reveal-3d inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+          >
             <Headset className="h-4 w-4" aria-hidden="true" />
             <span>{t.supportPage.eyebrow}</span>
           </p>
-          <h1 className="mt-2 font-display text-3xl sm:text-[2.45rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
+          <h1
+            data-scroll-reveal
+            data-reveal-delay="60"
+            className="reveal-3d mt-2 font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold leading-[1.18] tracking-tight text-[#141210] [text-wrap:balance]"
+          >
             {t.supportPage.title}
           </h1>
-          <p className="mt-3 text-base leading-relaxed text-[#5D554B]">
+          <p
+            data-scroll-reveal
+            data-reveal-delay="120"
+            className="reveal-3d mt-3 text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#5D554B]"
+          >
             {t.supportPage.subtitle}
           </p>
         </div>
@@ -190,7 +205,8 @@ export function SupportPage() {
           {/* Left: Support Composer & Local Note Thread */}
           <section
             aria-label={t.supportPage.title}
-            className="lg:col-span-8 flex flex-col overflow-hidden rounded-2xl border border-[#D2C0A4] bg-white shadow-sm"
+            data-scroll-reveal
+            className="reveal-left lg:col-span-8 flex flex-col overflow-hidden rounded-2xl border border-[#D2C0A4] bg-white shadow-sm"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 bg-[#141210] px-6 py-4 text-white">
               <div className="flex items-center gap-3">
@@ -377,14 +393,14 @@ export function SupportPage() {
           </section>
 
           {/* Right: Direct WhatsApp & Concierge Details */}
-          <aside className="lg:col-span-4 space-y-6">
+          <aside data-scroll-reveal data-reveal-delay="80" className="reveal-right lg:col-span-4 space-y-6">
             <div className="rounded-2xl border border-[#116B3C]/25 bg-white p-6 shadow-sm">
               <div className="flex items-center gap-3">
                 <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#116B3C] text-white shadow-sm">
                   <WhatsAppIcon className="h-6 w-6" />
                 </div>
                 <div>
-                  <h2 className="font-display text-2xl font-semibold text-[#141210]">
+                  <h2 className="font-display text-[1.125rem] sm:text-[1.25rem] font-medium text-[#141210]">
                     {t.contactPage.whatsappDeskLabel}
                   </h2>
                   <p className="text-xs text-[#5D554B] tabular-nums">{siteSettings.whatsappDisplay}</p>
@@ -405,7 +421,7 @@ export function SupportPage() {
             </div>
 
             <div className="rounded-2xl border border-[#E5DAC8] bg-white p-6 space-y-4">
-              <h3 className="font-display text-xl font-semibold text-[#141210]">
+              <h3 className="font-display text-[1.0625rem] sm:text-[1.125rem] font-medium text-[#141210]">
                 {t.contactPage.directChannelsTitle}
               </h3>
               <div className="space-y-3 text-sm">

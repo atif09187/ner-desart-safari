@@ -115,7 +115,7 @@ export function PackagesPage() {
   }, [compareModalOpen]);
 
   return (
-    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24">
+    <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24 overflow-x-clip">
       <div className="mx-auto max-w-[1320px] px-5 sm:px-8 lg:px-12">
         <nav aria-label="Breadcrumb" className="text-xs font-medium text-[#5D554B]">
           <Link to="/" className="hover:text-[#141210]">
@@ -127,15 +127,28 @@ export function PackagesPage() {
           <span className="text-[#141210]">{t.nav.packages}</span>
         </nav>
 
-        <div data-scroll-reveal className="reveal-3d mt-6 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+        <div className="mt-6 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+          <div className="max-w-xl">
+            <p
+              data-scroll-reveal
+              className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+            >
               {t.packagesPage.eyebrow}
             </p>
-            <h1 className="mt-2 font-display text-3xl sm:text-[2.45rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
+            <h1
+              data-scroll-reveal
+              data-reveal-delay="60"
+              className="reveal-3d mt-2 font-display text-[1.5rem] sm:text-[1.75rem] lg:text-[2rem] font-semibold leading-[1.18] tracking-tight text-[#141210] [text-wrap:balance]"
+            >
               {t.packagesPage.title}
             </h1>
-            <p className="mt-3 text-base text-[#5D554B]">{t.packagesPage.subtitle}</p>
+            <p
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-3d mt-3 text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#5D554B]"
+            >
+              {t.packagesPage.subtitle}
+            </p>
           </div>
 
           <div className="w-full lg:w-80">
@@ -215,8 +228,8 @@ export function PackagesPage() {
             ))}
           </div>
         ) : (
-          <div className="mt-12 rounded-xl border border-[#D2C0A4] bg-white p-10 text-center">
-            <p className="font-display text-2xl font-semibold text-[#141210]">
+          <div data-scroll-reveal className="reveal-3d mt-12 rounded-xl border border-[#D2C0A4] bg-white p-10 text-center">
+            <p className="font-display text-[1.25rem] sm:text-[1.5rem] font-medium text-[#141210]">
               {t.packagesPage.emptyStateTitle}
             </p>
             <p className="mt-2 text-sm text-[#5D554B]">{t.packagesPage.emptyStateSubtitle}</p>
@@ -286,12 +299,12 @@ export function PackagesPage() {
           >
             <div className="flex items-start justify-between gap-4 border-b border-[#E5DAC8] pb-4">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B8531E]">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]">
                   {t.packagesPage.compareModalEyebrow}
                 </p>
                 <h2
                   id="compare-modal-title"
-                  className="mt-1 font-display text-xl sm:text-2xl font-semibold text-[#141210]"
+                  className="mt-1 font-display text-[1.25rem] sm:text-[1.5rem] font-medium text-[#141210]"
                 >
                   {t.packagesPage.compareModalTitle}
                 </h2>
@@ -317,7 +330,7 @@ export function PackagesPage() {
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-display text-xl font-semibold text-[#141210]">
+                        <h3 className="font-display text-[1.0625rem] sm:text-[1.125rem] font-medium leading-snug text-[#141210]">
                           {cPkg.name}
                         </h3>
                         <button

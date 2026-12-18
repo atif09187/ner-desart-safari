@@ -344,6 +344,15 @@ export interface TranslationDictionary {
     errorFileSize: string;
     errorTooFast: string;
     errorSubmitFailed: string;
+    formLocationLabel: string;
+    formLocationPlaceholder: string;
+    allSourcesTab: string;
+    companyReviewsTab: string;
+    googleReviewsTab: string;
+    companyReviewsSectionTitle: string;
+    googleReviewsSectionTitle: string;
+    companyBadgeLabel: string;
+    googleBadgeLabel: string;
   };
   about: {
     eyebrow: string;
@@ -403,6 +412,9 @@ export interface TranslationDictionary {
     emailFieldLabel: string;
     topicLabel: string;
     messageLabel: string;
+    submitInquiryButton: string;
+    submittingInquiryButton: string;
+    referenceLabel: string;
     sendWhatsappButton: string;
     emailDirectButton: string;
     sentNotice: string;
@@ -834,9 +846,10 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       formReviewPlaceholder: 'Share details on pickup punctuality, dune driving, food, and camp atmosphere...',
       formPhotoLabel: 'Add a Desert Photo (Optional · JPG/PNG/WebP up to 3 MB)',
       formPhotoHint: 'Attach an authentic photo from your excursion.',
-      submitReview: 'Publish Review',
-      submittingReview: 'Publishing…',
-      submitSuccess: 'Thank you! Your review is now live.',
+      submitReview: 'Submit Review',
+      submittingReview: 'Submitting…',
+      submitSuccess:
+        'Thank you! Your review has been submitted and is awaiting administrator approval before publication.',
       viewAllReviews: 'All Reviews',
       writeReviewCta: 'Write a Review',
       googleReviewCta: 'Review on Google',
@@ -856,6 +869,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       errorFileSize: 'Photo must be 3 MB or smaller.',
       errorTooFast: 'Please take a moment to review your feedback before submitting.',
       errorSubmitFailed: 'Unable to save your review right now. Please try again.',
+      formLocationLabel: 'City / Country (Optional)',
+      formLocationPlaceholder: 'e.g. London, UK',
+      allSourcesTab: 'All Reviews',
+      companyReviewsTab: 'Company Reviews',
+      googleReviewsTab: 'Google Reviews',
+      companyReviewsSectionTitle: 'Company-Owned Guest Reviews',
+      googleReviewsSectionTitle: 'Google-Sourced Reviews',
+      companyBadgeLabel: 'Company Review',
+      googleBadgeLabel: 'Google Review',
     },
     about: {
       eyebrow: 'Our Desert Heritage · Since 2017',
@@ -916,18 +938,22 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       emailLabel: 'Email Support',
       hoursLabel: 'Operating Hours',
       locationLabel: 'Desert Operating Area',
-      formEyebrow: 'Quick Inquiry',
-      formTitle: 'Send a Message to Our Coordinators',
+      formEyebrow: 'Direct Inquiry',
+      formTitle: 'Send Us an Inquiry',
       formSubtitle:
-        'Fill in your question below to open a pre-filled WhatsApp message or send via your email client.',
-      nameLabel: 'Your Name',
+        'Submit your question below and our Dubai reservations coordinators will respond directly to your email.',
+      nameLabel: 'Full Name',
       phoneFieldLabel: 'Phone / WhatsApp',
       emailFieldLabel: 'Email Address',
       topicLabel: 'Inquiry Topic',
-      messageLabel: 'Message & Preferred Date',
+      messageLabel: 'Message',
+      submitInquiryButton: 'Submit Inquiry',
+      submittingInquiryButton: 'Submitting Inquiry…',
+      referenceLabel: 'Inquiry Reference ID',
       sendWhatsappButton: 'Send Inquiry via WhatsApp',
       emailDirectButton: 'Send via Email',
-      sentNotice: 'Message prepared! Continue in WhatsApp or email to reach our coordinators.',
+      sentNotice:
+        'Your inquiry has been received and assigned a reference ID. Our reservations team will reply by email shortly.',
     },
     supportPage: {
       eyebrow: 'Concierge Desk',
@@ -1356,9 +1382,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       formReviewPlaceholder: 'اكتب انطباعك عن السائق، الكثبان الرملية، العشاء، والعروض الحية...',
       formPhotoLabel: 'أرفق صورة من رحلتك (اختياري · JPG/PNG/WebP حتى 3 ميجابايت)',
       formPhotoHint: 'أضف صورة حقيقية التقطتها خلال رحلتك.',
-      submitReview: 'نشر التقييم',
-      submittingReview: 'جارٍ النشر…',
-      submitSuccess: 'شكراً لمشاركتك! تم نشر تقييمك بنجاح.',
+      submitReview: 'إرسال التقييم',
+      submittingReview: 'جارٍ الإرسال…',
+      submitSuccess: 'شكراً لمشاركتك! تم استلام تقييمك وهو بانتظار موافقة الإدارة قبل النشر.',
       viewAllReviews: 'كل التقييمات',
       writeReviewCta: 'اكتب تقييماً',
       googleReviewCta: 'تقييم على Google',
@@ -1378,6 +1404,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       errorFileSize: 'يجب ألا يتجاوز حجم الصورة 3 ميجابايت.',
       errorTooFast: 'يرجى مراجعة تقييمك قبل الإرسال.',
       errorSubmitFailed: 'تعذر حفظ التقييم حالياً. يرجى المحاولة مرة أخرى.',
+      formLocationLabel: 'المدينة / الدولة (اختياري)',
+      formLocationPlaceholder: 'مثال: الرياض، السعودية',
+      allSourcesTab: 'جميع التقييمات',
+      companyReviewsTab: 'تقييمات الشركة',
+      googleReviewsTab: 'تقييمات Google',
+      companyReviewsSectionTitle: 'تقييمات ضيوف الشركة المباشرة',
+      googleReviewsSectionTitle: 'التقييمات المستوردة من Google',
+      companyBadgeLabel: 'تقييم الشركة',
+      googleBadgeLabel: 'تقييم Google',
     },
     about: {
       eyebrow: 'تراثنا الصحراوي · منذ 2017',
@@ -1438,18 +1473,21 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       emailLabel: 'البريد الإلكتروني',
       hoursLabel: 'ساعات العمل',
       locationLabel: 'منطقة التشغيل الصحراوية',
-      formEyebrow: 'استفسار سريع',
-      formTitle: 'أرسل رسالة إلى منسقي الحجوزات',
+      formEyebrow: 'استفسار مباشر',
+      formTitle: 'أرسل استفسارك لفريق الحجوزات',
       formSubtitle:
-        'املأ استفسارك أدناه لفتح رسالة جاهزة في واتساب أو إرسالها عبر البريد الإلكتروني.',
-      nameLabel: 'الاسم',
+        'أرسل سؤالك أدناه وسيتواصل معك فريق حجوزات دبي عبر البريد الإلكتروني قريباً.',
+      nameLabel: 'الاسم الكامل',
       phoneFieldLabel: 'الهاتف / واتساب',
       emailFieldLabel: 'البريد الإلكتروني',
       topicLabel: 'موضوع الاستفسار',
-      messageLabel: 'التفاصيل والتاريخ المفضل',
+      messageLabel: 'الرسالة',
+      submitInquiryButton: 'إرسال الاستفسار',
+      submittingInquiryButton: 'جارٍ الإرسال…',
+      referenceLabel: 'رقم مرجع الاستفسار',
       sendWhatsappButton: 'إرسال الاستفسار عبر واتساب',
       emailDirectButton: 'الإرسال عبر البريد',
-      sentNotice: 'تم تجهيز رسالتك! تابع عبر واتساب أو البريد الإلكتروني للتواصل مع فريقنا.',
+      sentNotice: 'تم استلام استفسارك بنجاح وتسجيل الرقم المرجعي الخاص بك. سيتواصل معك فريقنا قريباً.',
     },
     supportPage: {
       eyebrow: 'مكتب خدمة الضيوف',
@@ -1878,9 +1916,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       formReviewPlaceholder: 'पिकअप की समयबद्धता, ड्यून ड्राइविंग, भोजन और कैंप अनुभव लिखें...',
       formPhotoLabel: 'सफारी की तस्वीर जोड़ें (वैकल्पिक · JPG/PNG/WebP अधिकतम 3 MB)',
       formPhotoHint: 'अपनी यात्रा की वास्तविक तस्वीर संलग्न करें।',
-      submitReview: 'समीक्षा प्रकाशित करें',
-      submittingReview: 'प्रकाशित हो रही है…',
-      submitSuccess: 'धन्यवाद! आपकी समीक्षा अब लाइव है।',
+      submitReview: 'समीक्षा सबमिट करें',
+      submittingReview: 'सबमिट हो रहा है…',
+      submitSuccess: 'धन्यवाद! आपकी समीक्षा प्राप्त हो गई है और प्रकाशन से पहले व्यवस्थापक की स्वीकृति की प्रतीक्षा में है।',
       viewAllReviews: 'सभी समीक्षाएँ',
       writeReviewCta: 'समीक्षा लिखें',
       googleReviewCta: 'Google पर समीक्षा करें',
@@ -1900,6 +1938,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       errorFileSize: 'फ़ोटो का आकार 3 MB या उससे कम होना चाहिए।',
       errorTooFast: 'कृपया सबमिट करने से पहले अपनी समीक्षा जांच लें।',
       errorSubmitFailed: 'अभी समीक्षा सहेजी नहीं जा सकी। कृपया पुनः प्रयास करें।',
+      formLocationLabel: 'शहर / देश (वैकल्पिक)',
+      formLocationPlaceholder: 'उदा. मुंबई, भारत',
+      allSourcesTab: 'सभी समीक्षाएँ',
+      companyReviewsTab: 'कंपनी समीक्षाएँ',
+      googleReviewsTab: 'Google समीक्षाएँ',
+      companyReviewsSectionTitle: 'कंपनी के प्रत्यक्ष अतिथि समीक्षाएँ',
+      googleReviewsSectionTitle: 'Google-आधारित समीक्षाएँ',
+      companyBadgeLabel: 'कंपनी समीक्षा',
+      googleBadgeLabel: 'Google समीक्षा',
     },
     about: {
       eyebrow: 'हमारी रेगिस्तानी विरासत · 2017 से',
@@ -1960,18 +2007,21 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       emailLabel: 'ईमेल सहायता',
       hoursLabel: 'कार्य समय',
       locationLabel: 'रेगिस्तान संचालन क्षेत्र',
-      formEyebrow: 'त्वरित पूछताछ',
-      formTitle: 'हमारी टीम को संदेश भेजें',
+      formEyebrow: 'सीधी पूछताछ',
+      formTitle: 'हमारी टीम को पूछताछ भेजें',
       formSubtitle:
-        'नीचे अपना प्रश्न भरें और एक क्लिक में व्हाट्सएप या ईमेल के माध्यम से भेजें।',
-      nameLabel: 'आपका नाम',
+        'नीचे अपना प्रश्न सबमिट करें और हमारी दुबई आरक्षण टीम आपके ईमेल पर उत्तर देगी।',
+      nameLabel: 'पूरा नाम',
       phoneFieldLabel: 'फ़ोन / व्हाट्सएप',
       emailFieldLabel: 'ईमेल पता',
       topicLabel: 'पूछताछ का विषय',
-      messageLabel: 'संदेश और पसंदीदा तिथि',
+      messageLabel: 'संदेश',
+      submitInquiryButton: 'पूछताछ सबमिट करें',
+      submittingInquiryButton: 'सबमिट हो रहा है…',
+      referenceLabel: 'पूछताछ संदर्भ संख्या',
       sendWhatsappButton: 'व्हाट्सएप पर भेजें',
       emailDirectButton: 'ईमेल द्वारा भेजें',
-      sentNotice: 'संदेश तैयार है! हमारी टीम से जुड़ने के लिए व्हाट्सएप या ईमेल में जारी रखें।',
+      sentNotice: 'आपकी पूछताछ सफलतापूर्वक दर्ज कर ली गई है और संदर्भ संख्या जारी कर दी गई है। हमारी टीम शीघ्र ही ईमेल द्वारा संपर्क करेगी।',
     },
     supportPage: {
       eyebrow: 'अतिथि सहायता डेस्क',

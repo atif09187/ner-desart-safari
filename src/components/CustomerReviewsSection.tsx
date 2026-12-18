@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ExternalLink,
   MessageSquarePlus,
+  ShieldCheck,
   Star,
   X,
 } from 'lucide-react';
@@ -22,8 +23,12 @@ interface CustomerReviewsSectionProps {
   eyebrow?: string;
   title?: string;
   previewLimit?: number;
+  compactFeatured?: boolean;
+  sourceContext?: 'all' | 'company' | 'google';
   selectedStarFilter?: number | null;
   onSelectStarFilter?: (star: number | null) => void;
+  showHeader?: boolean;
+  showSummaryBar?: boolean;
   showViewAllLink?: boolean;
   showWriteReviewCta?: boolean;
   onRequestWriteReview?: () => void;
@@ -92,13 +97,15 @@ function GoogleMarkIcon({ className = 'h-5 w-5' }: { className?: string }) {
 interface ReviewCardProps {
   rev: CustomerReview;
   language: 'en' | 'ar' | 'hi';
+  compact?: boolean;
   travelerTypeLabels: Record<string, string>;
   onOpenLightbox: (src: string, alt: string, triggerEl: HTMLElement) => void;
 }
 
-function GoogleStyleReviewCard({
+function ReviewCard({
   rev,
   language,
+  compact = false,
   travelerTypeLabels,
   onOpenLightbox,
 }: ReviewCardProps) {
@@ -118,21 +125,27 @@ function GoogleStyleReviewCard({
     ? travelerTypeLabels[rev.travelerType.toLowerCase()] || rev.travelerType
     : undefined;
 
-  const isLong = rev.reviewText.length > 165;
+  const isGoogle = rev.source === 'google';
+  const originalDate = formatReviewDate(rev.submittedAt || rev.createdAt, language);
+  const charCap = compact ? 135 : 165;
+  const isLong = rev.reviewText.length > charCap;
   const displayReview =
-    isLong && !expanded ? `${rev.reviewText.slice(0, 165).trim()}…` : rev.reviewText;
+    isLong && !expanded ? `${rev.reviewText.slice(0, charCap).trim()}…` : rev.reviewText;
 
   return (
-    <article className="card-depth-lift flex flex-col justify-between rounded-xl border border-[#E5DAC8] bg-white p-5 shadow-xs hover:border-[#D2C0A4]">
+    <article
+      className={`card-depth-lift flex h-full flex-col justify-between rounded-xl border border-[#E5DAC8] bg-white shadow-xs hover:border-[#D2C0A4] ${
+        compact ? 'p-4' : 'p-5'
+      }`}
+    >
       <div>
-        {/* Reviewer Row (Google Review style) */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div
               aria-hidden="true"
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${getAvatarTone(
-                rev.customerName
-              )}`}
+              className={`flex shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                compact ? 'h-8 w-8' : 'h-9 w-9'
+              } ${getAvatarTone(rev.customerName)}`}
             >
               {getAuthorInitials(rev.customerName)}
             </div>
@@ -143,23 +156,40 @@ function GoogleStyleReviewCard({
                 </h3>
                 {rev.isVerifiedBooking && (
                   <CheckCircle2
-                    className="h-3.5 w-3.5 shrink-0 text-[#1A73E8]"
+                    className="h-3.5 w-3.5 shrink-0 text-[#116B3C]"
                     aria-label={t.reviews.verifiedBadge}
                   />
                 )}
               </div>
-              <p className="text-[11px] text-[#5D554B] tabular-nums">
-                {formatReviewDate(rev.createdAt, language)}
-                {travelerLabel ? ` · ${travelerLabel}` : ''}
+              <p className="truncate text-[11px] text-[#5D554B] tabular-nums">
+                {originalDate}
+                {rev.customerLocation ? ` · ${rev.customerLocation}` : ''}
+                {!compact && travelerLabel ? ` · ${travelerLabel}` : ''}
               </p>
             </div>
           </div>
 
-          <GoogleMarkIcon className="h-4 w-4 shrink-0 mt-0.5" />
+          {isGoogle ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E5DAC8] bg-[#FAF7F2] px-1.5 py-0.5 text-[10px] font-semibold text-[#5D554B]"
+              title={t.reviews.googleBadgeLabel}
+            >
+              <GoogleMarkIcon className="h-3 w-3 shrink-0" />
+              {!compact && <span>Google</span>}
+            </span>
+          ) : (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#D2C0A4] bg-[#FAF7F2] px-1.5 py-0.5 text-[10px] font-semibold text-[#943F13]"
+              title={t.reviews.companyBadgeLabel}
+            >
+              <ShieldCheck className="h-3 w-3 shrink-0 text-[#B8531E]" aria-hidden="true" />
+              {!compact && <span>{t.reviews.companyBadgeLabel}</span>}
+            </span>
+          )}
         </div>
 
         {/* Stars + Optional Package Name */}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <StarRatingDisplay rating={rev.rating} size="sm" />
           {(localizedPkg || rev.packageName) && (
             <>
@@ -169,12 +199,12 @@ function GoogleStyleReviewCard({
               {localizedPkg ? (
                 <Link
                   to={localizedPkg.routePath}
-                  className="truncate text-xs font-medium text-[#5D554B] hover:text-[#B8531E] hover:underline max-w-[190px]"
+                  className="truncate text-xs font-medium text-[#5D554B] hover:text-[#B8531E] hover:underline max-w-[180px]"
                 >
                   {localizedPkg.name}
                 </Link>
               ) : (
-                <span className="truncate text-xs font-medium text-[#5D554B] max-w-[190px]">
+                <span className="truncate text-xs font-medium text-[#5D554B] max-w-[180px]">
                   {rev.packageName}
                 </span>
               )}
@@ -182,13 +212,15 @@ function GoogleStyleReviewCard({
           )}
         </div>
 
-        {/* Short Review Prose */}
-        <p className="mt-2.5 text-sm leading-relaxed text-[#221E1A]">{displayReview}</p>
+        {/* Concise Review Prose */}
+        <p className={`mt-2 leading-relaxed text-[#221E1A] ${compact ? 'text-[13.5px]' : 'text-sm'}`}>
+          {displayReview}
+        </p>
         {isLong && (
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
-            className="mt-1 text-xs font-semibold text-[#1A73E8] hover:underline cursor-pointer"
+            className="mt-1 text-xs font-semibold text-[#B8531E] hover:underline cursor-pointer"
           >
             {expanded ? t.reviews.showLess : t.reviews.readMore}
           </button>
@@ -196,7 +228,7 @@ function GoogleStyleReviewCard({
       </div>
 
       {/* Optional Guest Photo Thumbnail */}
-      {safePhoto && (
+      {safePhoto && !compact && (
         <div className="mt-4 pt-3 border-t border-[#F2ECE1]">
           <button
             type="button"
@@ -229,8 +261,12 @@ export function CustomerReviewsSection({
   eyebrow,
   title,
   previewLimit,
+  compactFeatured = false,
+  sourceContext = 'all',
   selectedStarFilter = null,
   onSelectStarFilter,
+  showHeader = true,
+  showSummaryBar = true,
   showViewAllLink = false,
   showWriteReviewCta = true,
   onRequestWriteReview,
@@ -241,7 +277,7 @@ export function CustomerReviewsSection({
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
   const sectionRef = useRef<HTMLDivElement>(null);
-  useScrollReveal(sectionRef, [reviews.length, previewLimit, selectedStarFilter]);
+  useScrollReveal(sectionRef, [reviews.length, previewLimit, selectedStarFilter, sourceContext]);
 
   const openLightbox = (src: string, alt: string, triggerEl: HTMLElement) => {
     lastTriggerRef.current = triggerEl;
@@ -272,11 +308,13 @@ export function CustomerReviewsSection({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [lightboxPhoto]);
 
-  const genuineReviews = reviews.filter((r) => !r.isDemonstration);
+  const approvedReviews = reviews.filter(
+    (r) => !r.status || r.status === 'approved'
+  );
   const visibleReviews =
     typeof previewLimit === 'number' && previewLimit > 0
-      ? genuineReviews.slice(0, previewLimit)
-      : genuineReviews;
+      ? approvedReviews.slice(0, previewLimit)
+      : approvedReviews;
 
   const travelerTypeLabels: Record<string, string> = {
     couple: t.reviews.travelerTypes.couple,
@@ -309,38 +347,58 @@ export function CustomerReviewsSection({
     );
   };
 
+  const gridClasses =
+    compactFeatured && visibleReviews.length === 5
+      ? 'mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3'
+      : 'mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3';
+
   return (
     <div ref={sectionRef} className="overflow-x-clip">
       {/* Compact Section Header */}
-      <div data-scroll-reveal className="reveal-3d flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
-            {eyebrow || t.sections.reviewsEyebrow}
-          </p>
-          <h2 className="mt-1.5 font-display text-2xl sm:text-[2.05rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
-            {title || t.sections.reviewsTitle}
-          </h2>
+      {showHeader && (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="max-w-xl">
+            <p
+              data-scroll-reveal
+              className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+            >
+              {eyebrow || t.sections.reviewsEyebrow}
+            </p>
+            <h2
+              data-scroll-reveal
+              data-reveal-delay="60"
+              className="reveal-3d mt-1.5 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210] [text-wrap:balance]"
+            >
+              {title || t.sections.reviewsTitle}
+            </h2>
+          </div>
+
+          {showViewAllLink && stats.totalCount > 0 && (
+            <Link
+              to="/reviews"
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-right inline-flex items-center gap-1.5 text-xs font-semibold text-[#B8531E] hover:text-[#943F13] whitespace-nowrap shrink-0"
+            >
+              <span>
+                {t.reviews.viewAllReviews} ({stats.totalCount})
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
+            </Link>
+          )}
         </div>
+      )}
 
-        {showViewAllLink && stats.totalCount > 0 && (
-          <Link
-            to="/reviews"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B8531E] hover:text-[#943F13] whitespace-nowrap shrink-0"
-          >
-            <span>
-              {t.reviews.viewAllReviews} ({stats.totalCount})
-            </span>
-            <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
-          </Link>
-        )}
-      </div>
-
-      {/* Compact Google-Style Summary Bar (Empty State OR Active Rating Bar) */}
-      {stats.totalCount === 0 ? (
+      {/* Summary Bar (Empty State OR Active Rating Bar) */}
+      {stats.totalCount === 0 && showSummaryBar ? (
         <div className="mt-6 flex flex-col gap-5 rounded-2xl border border-[#E5DAC8] bg-white px-5 py-5 sm:px-7 sm:py-6 shadow-xs md:flex-row md:items-center md:justify-between">
           <div className="flex items-start sm:items-center gap-4 min-w-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E5DAC8] bg-[#FAF7F2]">
-              <GoogleMarkIcon className="h-6 w-6" />
+              {sourceContext === 'google' ? (
+                <GoogleMarkIcon className="h-6 w-6" />
+              ) : (
+                <Star className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
+              )}
             </div>
 
             <div className="min-w-0">
@@ -378,75 +436,89 @@ export function CustomerReviewsSection({
         </div>
       ) : (
         <>
-          {/* Compact Google Reviews Summary Bar */}
-          <div className="mt-6 flex flex-col gap-5 rounded-2xl border border-[#E5DAC8] bg-white px-5 py-5 sm:px-7 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E5DAC8] bg-[#FAF7F2]">
-                <GoogleMarkIcon className="h-6 w-6" />
-              </div>
-
-              <div>
-                <div className="flex items-center gap-2.5 tabular-nums">
-                  <span className="text-2xl font-semibold text-[#141210]">
-                    {stats.averageRating.toFixed(1)}
-                  </span>
-                  <StarRatingDisplay
-                    rating={stats.averageRating}
-                    size="md"
-                    ariaLabel={`${t.reviews.averageLabel}: ${stats.averageRating.toFixed(1)} / 5`}
-                  />
+          {showSummaryBar && stats.totalCount > 0 && (
+            <div className="mt-6 flex flex-col gap-5 rounded-2xl border border-[#E5DAC8] bg-white px-5 py-5 sm:px-7 shadow-xs lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#E5DAC8] bg-[#FAF7F2]">
+                  {sourceContext === 'google' ? (
+                    <GoogleMarkIcon className="h-6 w-6" />
+                  ) : (
+                    <Star className="h-5 w-5 fill-[#FBBC04] text-[#FBBC04]" aria-hidden="true" />
+                  )}
                 </div>
-                <p className="mt-0.5 text-xs text-[#5D554B] tabular-nums">
-                  {stats.totalCount} {t.reviews.totalVerifiedLabel}
-                </p>
-              </div>
-            </div>
 
-            {/* Compact Star Distribution Bars (only when interactive filtering or compact view) */}
-            {onSelectStarFilter && (
-              <div className="flex flex-wrap items-center gap-2">
-                {([5, 4, 3, 2, 1] as const).map((star) => {
-                  const count = stats.counts[star] || 0;
-                  if (count === 0) return null;
-                  const isSelected = selectedStarFilter === star;
-                  return (
-                    <button
-                      key={star}
-                      type="button"
-                      onClick={() => onSelectStarFilter(isSelected ? null : star)}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'border-[#1A73E8] bg-[#1A73E8]/10 text-[#1A73E8]'
-                          : 'border-[#E5DAC8] bg-[#FAF7F2] text-[#221E1A] hover:border-[#D2C0A4]'
-                      }`}
-                    >
-                      <span>{star}</span>
-                      <Star className="h-3 w-3 fill-[#FBBC04] text-[#FBBC04]" aria-hidden="true" />
-                      <span className="text-[#5D554B]">({count})</span>
-                    </button>
-                  );
-                })}
+                <div>
+                  <div className="flex items-center gap-2.5 tabular-nums">
+                    <span className="text-2xl font-semibold text-[#141210]">
+                      {stats.averageRating.toFixed(1)}
+                    </span>
+                    <StarRatingDisplay
+                      rating={stats.averageRating}
+                      size="md"
+                      ariaLabel={`${t.reviews.averageLabel}: ${stats.averageRating.toFixed(1)} / 5`}
+                    />
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#5D554B] tabular-nums">
+                    {stats.totalCount} {t.reviews.totalVerifiedLabel}
+                    {(stats.companyCount > 0 || stats.googleCount > 0) && (
+                      <>
+                        {stats.companyCount > 0
+                          ? ` · ${t.reviews.companyReviewsTab}: ${stats.companyCount}`
+                          : ''}
+                        {stats.googleCount > 0
+                          ? ` · ${t.reviews.googleReviewsTab}: ${stats.googleCount}`
+                          : ''}
+                      </>
+                    )}
+                  </p>
+                </div>
               </div>
-            )}
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {googleReviewUrl && (
-                <a
-                  href={googleReviewUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#141210] transition-colors hover:bg-[#FAF7F2] min-h-[40px] whitespace-nowrap"
-                >
-                  <GoogleMarkIcon className="h-3.5 w-3.5" />
-                  <span>{t.reviews.googleReviewCta}</span>
-                  <ExternalLink className="h-3 w-3 text-[#5D554B]" aria-hidden="true" />
-                </a>
+              {onSelectStarFilter && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {([5, 4, 3, 2, 1] as const).map((star) => {
+                    const count = stats.counts[star] || 0;
+                    if (count === 0) return null;
+                    const isSelected = selectedStarFilter === star;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => onSelectStarFilter(isSelected ? null : star)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-[#1A73E8] bg-[#1A73E8]/10 text-[#1A73E8]'
+                            : 'border-[#E5DAC8] bg-[#FAF7F2] text-[#221E1A] hover:border-[#D2C0A4]'
+                        }`}
+                      >
+                        <span>{star}</span>
+                        <Star className="h-3 w-3 fill-[#FBBC04] text-[#FBBC04]" aria-hidden="true" />
+                        <span className="text-[#5D554B]">({count})</span>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-              {renderWriteButton()}
-            </div>
-          </div>
 
-          {/* Individual Google-Style Review Cards */}
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {googleReviewUrl && (
+                  <a
+                    href={googleReviewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#141210] transition-colors hover:bg-[#FAF7F2] min-h-[40px] whitespace-nowrap"
+                  >
+                    <GoogleMarkIcon className="h-3.5 w-3.5" />
+                    <span>{t.reviews.googleReviewCta}</span>
+                    <ExternalLink className="h-3 w-3 text-[#5D554B]" aria-hidden="true" />
+                  </a>
+                )}
+                {renderWriteButton()}
+              </div>
+            </div>
+          )}
+
+          {/* Review Cards */}
           {visibleReviews.length === 0 ? (
             <div className="mt-6 rounded-xl border border-[#E5DAC8] bg-white p-6 text-center">
               <p className="text-sm font-semibold text-[#141210]">
@@ -463,7 +535,7 @@ export function CustomerReviewsSection({
               )}
             </div>
           ) : (
-            <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <div className={gridClasses}>
               {visibleReviews.map((rev, idx) => (
                 <div
                   key={rev.id}
@@ -471,9 +543,10 @@ export function CustomerReviewsSection({
                   data-reveal-delay={(idx % 3) * 65}
                   className="reveal-3d h-full"
                 >
-                  <GoogleStyleReviewCard
+                  <ReviewCard
                     rev={rev}
                     language={language}
+                    compact={compactFeatured}
                     travelerTypeLabels={travelerTypeLabels}
                     onOpenLightbox={openLightbox}
                   />
@@ -517,3 +590,4 @@ export function CustomerReviewsSection({
     </div>
   );
 }
+

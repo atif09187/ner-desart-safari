@@ -6,7 +6,6 @@ import {
   DEFAULT_MANAGED_GALLERY,
   DEFAULT_MANAGED_PACKAGES,
   DEFAULT_SITE_SETTINGS,
-  localSiteService,
 } from '../services/site-data';
 import {
   CustomerReview,
@@ -39,7 +38,6 @@ import {
   saveStoredVisitorTimers,
 } from '../lib/visitor-session';
 import { isOfferCurrentlyLiveInDubai } from '../utils/pricing-engine';
-import { loadUserSoundMuted, saveUserSoundMuted } from '../utils/sound-effects';
 
 interface SiteDataContextValue {
   packages: ManagedSafariPackage[];
@@ -57,12 +55,16 @@ interface SiteDataContextValue {
   faqs: ManagedFaq[];
   seoOverrides: PageSeoOverride[];
   reviews: CustomerReview[];
+  featuredReviews: CustomerReview[];
+  companyReviews: CustomerReview[];
+  googleReviews: CustomerReview[];
   reviewStats: ReviewStats;
   loading: boolean;
   realtimeConnected: boolean;
   buildWhatsAppUrl: (customMessage?: string) => string;
   refreshSiteData: () => void;
   refreshPublicOffers: () => Promise<void>;
+  refreshPublicReviews: () => Promise<void>;
   trackOfferEvent: (
     offerId: string,
     eventType: 'impression' | 'click' | 'eligibility_check' | 'checkout_apply',
@@ -79,9 +81,6 @@ interface SiteDataContextValue {
   closeScratchModal: () => void;
   revealScratchReward: () => Promise<ScratchClaim | null>;
   refreshScratchState: () => Promise<void>;
-  soundMuted: boolean;
-  effectiveSoundEnabled: boolean;
-  toggleSoundMuted: () => void;
 }
 
 const SiteDataContext = createContext<SiteDataContextValue | null>(null);
@@ -91,7 +90,7 @@ const DEFAULT_SCRATCH_SETTINGS: ScratchSettings = {
   popupDelaySeconds: 3,
   expiryMinutes: 10,
   dailyScratchLimit: 1,
-  soundEnabled: true,
+  soundEnabled: false,
 };
 
 function dynamicToManagedOffer(o: DynamicOffer, idx: number): ManagedOffer {
@@ -131,6 +130,9 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [faqs] = useState<ManagedFaq[]>(DEFAULT_MANAGED_FAQS);
   const [seoOverrides] = useState<PageSeoOverride[]>([]);
   const [reviews, setReviews] = useState<CustomerReview[]>([]);
+  const [featuredReviews, setFeaturedReviews] = useState<CustomerReview[]>([]);
+  const [companyReviews, setCompanyReviews] = useState<CustomerReview[]>([]);
+  const [googleReviews, setGoogleReviews] = useState<CustomerReview[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
 
@@ -139,7 +141,6 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [scratchCanScratch, setScratchCanScratch] = useState<boolean>(true);
   const [scratchRemainingToday, setScratchRemainingToday] = useState<number>(1);
   const [scratchModalOpen, setScratchModalOpen] = useState<boolean>(false);
-  const [soundMuted, setSoundMuted] = useState<boolean>(() => loadUserSoundMuted());
 
   const refreshScratchState = useCallback(async () => {
     try {
@@ -241,11 +242,45 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshPublicReviews = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/reviews', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        reviews?: CustomerReview[];
+        featuredReviews?: CustomerReview[];
+        companyReviews?: CustomerReview[];
+        googleReviews?: CustomerReview[];
+      };
+      if (Array.isArray(data.reviews)) {
+        setReviews(data.reviews);
+      }
+      if (Array.isArray(data.featuredReviews)) {
+        setFeaturedReviews(data.featuredReviews.slice(0, 5));
+      }
+      if (Array.isArray(data.companyReviews)) {
+        setCompanyReviews(data.companyReviews);
+      }
+      if (Array.isArray(data.googleReviews)) {
+        setGoogleReviews(data.googleReviews);
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }, []);
+
   const refreshSiteData = useCallback(() => {
-    setReviews(localSiteService.loadReviews());
     setLoading(false);
-    void Promise.all([refreshSiteState(), refreshPublicOffers(), refreshScratchState()]);
-  }, [refreshPublicOffers, refreshScratchState, refreshSiteState]);
+    void Promise.all([
+      refreshSiteState(),
+      refreshPublicOffers(),
+      refreshScratchState(),
+      refreshPublicReviews(),
+    ]);
+  }, [refreshPublicOffers, refreshPublicReviews, refreshScratchState, refreshSiteState]);
 
   useEffect(() => {
     refreshSiteData();
@@ -275,6 +310,9 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
           .on('postgres_changes', { event: '*', schema: 'public', table: 'testimonials' }, () => {
             void refreshPublicOffers();
           })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'customer_reviews' }, () => {
+            void refreshPublicReviews();
+          })
           .on('postgres_changes', { event: '*', schema: 'public', table: 'scratch_settings' }, () => {
             void refreshScratchState();
           })
@@ -302,7 +340,12 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         setRealtimeConnected(true);
       });
       es.addEventListener('offers_updated', () => {
-        void Promise.all([refreshSiteState(), refreshPublicOffers(), refreshScratchState()]);
+        void Promise.all([
+          refreshSiteState(),
+          refreshPublicOffers(),
+          refreshScratchState(),
+          refreshPublicReviews(),
+        ]);
       });
       es.onerror = () => {
         setRealtimeConnected(false);
@@ -337,7 +380,7 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
       window.clearInterval(expiryPruneTimer);
       cleanup?.();
     };
-  }, [refreshPublicOffers, refreshScratchState, refreshSiteState]);
+  }, [refreshPublicOffers, refreshPublicReviews, refreshScratchState, refreshSiteState]);
 
   const visitorExpiries = useMemo(() => buildExpiryMap(visitorTimers), [visitorTimers]);
 
@@ -395,14 +438,6 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     return data.activeClaim ?? null;
   }, []);
 
-  const toggleSoundMuted = useCallback(() => {
-    setSoundMuted((prev) => {
-      const next = !prev;
-      saveUserSoundMuted(next);
-      return next;
-    });
-  }, []);
-
   const activeScratchOffer = useMemo<DynamicOffer | null>(() => {
     if (!scratchClaim || scratchClaim.status !== 'active') return null;
     const expMs = Date.parse(scratchClaim.expiresAt);
@@ -452,12 +487,16 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         faqs,
         seoOverrides,
         reviews,
+        featuredReviews,
+        companyReviews,
+        googleReviews,
         reviewStats,
         loading,
         realtimeConnected,
         buildWhatsAppUrl,
         refreshSiteData,
         refreshPublicOffers,
+        refreshPublicReviews,
         trackOfferEvent,
         scratchSettings,
         scratchClaim,
@@ -469,9 +508,6 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         closeScratchModal,
         revealScratchReward,
         refreshScratchState,
-        soundMuted,
-        effectiveSoundEnabled: scratchSettings.soundEnabled && !soundMuted,
-        toggleSoundMuted,
       }}
     >
       {children}

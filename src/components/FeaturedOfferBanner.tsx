@@ -71,10 +71,11 @@ export function FeaturedOfferBanner({ overrideOffer }: { overrideOffer?: Dynamic
   if (!featuredOffer) return null;
   if (!overrideOffer && countdownTarget && !countdown) return null;
 
-  const targetPkg =
+  const explicitPkg =
     packages.find((p) => p.id === featuredOffer.packageId) ||
     packages.find((p) => featuredOffer.rules.allowedPackageIds.includes(p.id)) ||
-    packages[0];
+    null;
+  const targetPkg = explicitPkg || packages[0];
 
   const bannerImage = featuredOffer.bannerImageUrl || targetPkg?.coverImage || '';
   const pkgRates = targetPkg ? calculatePackagePricing(targetPkg) : null;
@@ -102,11 +103,15 @@ export function FeaturedOfferBanner({ overrideOffer }: { overrideOffer?: Dynamic
 
   const ctaDestination =
     featuredOffer.ctaUrl ||
-    `/booking?package=${encodeURIComponent(
-      (targetPkg?.slug || 'evening-safari').replace(/^\//, '')
-    )}&offer=${encodeURIComponent(featuredOffer.id)}${
-      featuredOffer.couponCode ? `&coupon=${encodeURIComponent(featuredOffer.couponCode)}` : ''
-    }`;
+    (explicitPkg
+      ? `/booking?package=${encodeURIComponent(
+          explicitPkg.slug.replace(/^\//, '')
+        )}&offer=${encodeURIComponent(featuredOffer.id)}${
+          featuredOffer.couponCode ? `&coupon=${encodeURIComponent(featuredOffer.couponCode)}` : ''
+        }`
+      : `/booking?offer=${encodeURIComponent(featuredOffer.id)}${
+          featuredOffer.couponCode ? `&coupon=${encodeURIComponent(featuredOffer.couponCode)}` : ''
+        }`);
 
   return (
     <section

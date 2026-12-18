@@ -114,26 +114,26 @@ export function DesertHero3D() {
 
       {/* Semantic DOM Hero Content Overlay */}
       <div className="relative z-10 mx-auto w-full max-w-[1320px] px-5 sm:px-8 lg:px-12 pb-14 pt-32 md:pb-20">
-        <div className="max-w-2xl">
-          <p className="hero-reveal mb-4 inline-flex items-center gap-2 text-xs font-semibold tracking-[0.22em] uppercase text-[#E4B36C]">
+        <div className="max-w-xl">
+          <p className="hero-reveal mb-3.5 inline-flex items-center gap-2 text-[11px] font-semibold tracking-[0.22em] uppercase text-[#E4B36C]">
             <Compass className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{heroEyebrow}</span>
           </p>
 
-          <h1 className="hero-reveal hero-display-depth font-display text-[clamp(2.2rem,4.35vw,3.95rem)] font-semibold leading-[1.06] tracking-tight text-white [text-wrap:balance]">
+          <h1 className="hero-reveal hero-display-depth font-display text-[clamp(1.75rem,3.3vw,2.75rem)] font-semibold leading-[1.1] tracking-tight text-white [text-wrap:balance]">
             {heroLine1}
             <br />
             <span className="text-[#F1C98D]">{heroLine2}</span>
           </h1>
 
-          <p className="hero-reveal mt-5 max-w-xl text-base sm:text-[1.03rem] leading-relaxed text-[#E7DED2]">
+          <p className="hero-reveal mt-4 max-w-lg text-[14.5px] sm:text-base leading-relaxed text-[#E7DED2]">
             {heroSupporting}
           </p>
 
-          <div className="hero-reveal mt-8 flex flex-wrap items-center gap-4">
+          <div className="hero-reveal mt-7 flex flex-wrap items-center gap-3.5">
             <Link
               to="/packages"
-              className="inline-flex items-center gap-2.5 rounded-lg bg-[#B8531E] px-6 py-3.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-[#943F13] active:scale-[0.98] whitespace-nowrap shrink-0"
+              className="btn-tactile inline-flex items-center gap-2.5 rounded-lg bg-[#B8531E] px-6 py-3.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-[#943F13] whitespace-nowrap shrink-0"
             >
               <span>{t.hero.primaryCta}</span>
               <ArrowRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
@@ -141,7 +141,7 @@ export function DesertHero3D() {
 
             <Link
               to="/booking"
-              className="inline-flex items-center gap-2 rounded-lg border border-white/30 bg-[#141210]/65 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-white/15 active:scale-[0.98] whitespace-nowrap shrink-0"
+              className="btn-tactile inline-flex items-center gap-2 rounded-lg border border-white/30 bg-[#141210]/65 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-white/15 whitespace-nowrap shrink-0"
             >
               <span>{t.hero.secondaryCta}</span>
             </Link>
@@ -167,7 +167,7 @@ export function DesertHero3D() {
             className="inline-flex items-center gap-2 text-xs font-medium tracking-wider uppercase text-[#E7DED2] hover:text-white transition-colors"
           >
             <span>{t.hero.scrollPrompt}</span>
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            <ChevronDown className="h-4 w-4 float-gentle" aria-hidden="true" />
           </a>
         </div>
       </div>

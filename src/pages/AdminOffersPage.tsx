@@ -27,11 +27,11 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Star,
   Tag,
   Trash2,
   Upload,
   Users,
-  Volume2,
   X,
 } from 'lucide-react';
 import { useSiteData } from '../context/SiteDataContext';
@@ -57,7 +57,12 @@ import {
   SupportInquiryRecord,
   SupportInquiryStatus,
 } from '../types/offers';
-import { ManagedSafariPackage, SiteSettings } from '../types/site';
+import {
+  CustomerReview,
+  CustomerReviewStatus,
+  ManagedSafariPackage,
+  SiteSettings,
+} from '../types/site';
 import { OfferCardItem } from '../components/SpecialOfferCardsSection';
 import { FeaturedOfferBanner } from '../components/FeaturedOfferBanner';
 import { CustomSelect } from '../components/CustomSelect';
@@ -68,9 +73,11 @@ import {
   AdminConsoleTab,
   AdminCustomersCrmPanel,
   AdminDashboardOverviewPanel,
+  AdminHistoricalReviewImportInput,
   AdminNotificationsPanel,
   AdminPackagesCatalogPanel,
   AdminRevenueReportsPanel,
+  AdminReviewsModerationPanel,
   AdminSupportInboxPanel,
   AdminWebsiteSettingsPanel,
 } from '../components/AdminOperationsPanels';
@@ -272,8 +279,14 @@ function StatusBadge({ status }: { status: OfferStatus }) {
 }
 
 export function AdminOffersPage() {
-  const { packages, refreshSiteData, refreshPublicOffers, refreshScratchState, realtimeConnected } =
-    useSiteData();
+  const {
+    packages,
+    refreshSiteData,
+    refreshPublicOffers,
+    refreshPublicReviews,
+    refreshScratchState,
+    realtimeConnected,
+  } = useSiteData();
 
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   // Keep admin token strictly in React memory (never persisted in localStorage/sessionStorage)
@@ -295,6 +308,7 @@ export function AdminOffersPage() {
   const [customersList, setCustomersList] = useState<CustomerSummaryRecord[]>([]);
   const [bookingStats, setBookingStats] = useState<AdminBookingStats | null>(null);
   const [supportInquiries, setSupportInquiries] = useState<SupportInquiryRecord[]>([]);
+  const [reviewsList, setReviewsList] = useState<CustomerReview[]>([]);
   const [adminPackages, setAdminPackages] = useState<ManagedSafariPackage[]>([]);
   const [websiteSettings, setWebsiteSettings] = useState<SiteSettings | null>(null);
   const [promotionSettingsDraft, setPromotionSettingsDraft] = useState<PromotionSettings>({
@@ -310,7 +324,7 @@ export function AdminOffersPage() {
     popupDelaySeconds: 3,
     expiryMinutes: 10,
     dailyScratchLimit: 1,
-    soundEnabled: true,
+    soundEnabled: false,
   });
   const [savingScratchSettings, setSavingScratchSettings] = useState(false);
   const [scratchEditorOpen, setScratchEditorOpen] = useState(false);
@@ -366,6 +380,7 @@ export function AdminOffersPage() {
         promoSettingsResp,
         notificationsResp,
         revenueResp,
+        reviewsResp,
       ] = await Promise.all([
         fetch('/api/admin/offers', { headers, cache: 'no-store' }),
         fetch('/api/admin/analytics', { headers, cache: 'no-store' }),
@@ -377,6 +392,7 @@ export function AdminOffersPage() {
         fetch('/api/admin/settings', { headers, cache: 'no-store' }),
         fetch('/api/admin/notifications', { headers, cache: 'no-store' }),
         fetch('/api/admin/reports/revenue', { headers, cache: 'no-store' }),
+        fetch('/api/admin/reviews', { headers, cache: 'no-store' }),
       ]);
       if (offersResp.status === 401 || offersResp.status === 403) {
         setAdminToken(null);
@@ -441,6 +457,10 @@ export function AdminOffersPage() {
         const rData = (await revenueResp.json()) as RevenueReportSummary;
         setRevenueReport(rData);
       }
+      if (reviewsResp.ok) {
+        const revData = (await reviewsResp.json()) as { reviews: CustomerReview[] };
+        setReviewsList(revData.reviews || []);
+      }
     } catch {
       setActionMessage({ type: 'err', text: 'Failed to refresh workspace data from server.' });
     } finally {
@@ -449,9 +469,50 @@ export function AdminOffersPage() {
   }, []);
 
   useEffect(() => {
-    if (adminToken) {
-      void loadAdminWorkspace(adminToken);
+    if (!adminToken) return;
+    void loadAdminWorkspace(adminToken);
+
+    let eventSource: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      eventSource = new EventSource('/api/offers/stream');
+      eventSource.addEventListener('offers_updated', () => {
+        void loadAdminWorkspace(adminToken);
+      });
     }
+
+    const sb = getSupabaseBrowserClient();
+    const adminChannel = sb
+      ? sb
+          .channel('admin-live-events')
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'support_inquiries' },
+            () => void loadAdminWorkspace(adminToken)
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'admin_notifications' },
+            () => void loadAdminWorkspace(adminToken)
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'customer_reviews' },
+            () => void loadAdminWorkspace(adminToken)
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'bookings' },
+            () => void loadAdminWorkspace(adminToken)
+          )
+          .subscribe()
+      : null;
+
+    return () => {
+      eventSource?.close();
+      if (adminChannel && sb) {
+        void sb.removeChannel(adminChannel);
+      }
+    };
   }, [adminToken, loadAdminWorkspace]);
 
   const handleSignInSubmit = async (e: FormEvent) => {
@@ -534,6 +595,7 @@ export function AdminOffersPage() {
     setCustomersList([]);
     setBookingStats(null);
     setSupportInquiries([]);
+    setReviewsList([]);
     setAdminPackages([]);
     setWebsiteSettings(null);
     setNotificationsList([]);
@@ -596,9 +658,87 @@ export function AdminOffersPage() {
       }
       setActionMessage({
         type: 'ok',
-        text: `Inquiry from ${data.inquiry.customerName} updated.`,
+        text: `Inquiry ${data.inquiry.inquiryReference || data.inquiry.customerName} updated.`,
       });
       await loadAdminWorkspace(adminToken);
+    } catch (err) {
+      setActionMessage({ type: 'err', text: (err as Error).message });
+    }
+  };
+
+  const handleUpdateAdminReview = async (
+    id: string,
+    patch: { status?: CustomerReviewStatus; isFeatured?: boolean }
+  ) => {
+    if (!adminToken) return;
+    setActionMessage(null);
+    try {
+      const resp = await fetch(`/api/admin/reviews/${id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = (await resp.json()) as { review?: CustomerReview; error?: string };
+      if (!resp.ok || !data.review) {
+        throw new Error(data.error || 'Could not update review.');
+      }
+      setActionMessage({
+        type: 'ok',
+        text: `Review by ${data.review.customerName} updated.`,
+      });
+      await Promise.all([loadAdminWorkspace(adminToken), refreshPublicReviews()]);
+    } catch (err) {
+      setActionMessage({ type: 'err', text: (err as Error).message });
+    }
+  };
+
+  const handleImportAdminReviews = async (
+    items: AdminHistoricalReviewImportInput[]
+  ): Promise<{ insertedCount: number }> => {
+    if (!adminToken) throw new Error('Admin session required.');
+    setActionMessage(null);
+    const resp = await fetch('/api/admin/reviews/import', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ reviews: items }),
+    });
+    const data = (await resp.json()) as {
+      count?: number;
+      imported?: CustomerReview[];
+      error?: string;
+    };
+    if (!resp.ok) {
+      throw new Error(data.error || 'Could not import reviews.');
+    }
+    const count = Number(data.count ?? data.imported?.length) || items.length;
+    setActionMessage({
+      type: 'ok',
+      text: `Imported ${count} verified historical review(s).`,
+    });
+    await Promise.all([loadAdminWorkspace(adminToken), refreshPublicReviews()]);
+    return { insertedCount: count };
+  };
+
+  const handleDeleteAdminReview = async (id: string) => {
+    if (!adminToken) return;
+    setActionMessage(null);
+    try {
+      const resp = await fetch(`/api/admin/reviews/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not delete review.');
+      }
+      setActionMessage({ type: 'ok', text: 'Customer review removed.' });
+      await Promise.all([loadAdminWorkspace(adminToken), refreshPublicReviews()]);
     } catch (err) {
       setActionMessage({ type: 'err', text: (err as Error).message });
     }
@@ -1324,6 +1464,12 @@ export function AdminOffersPage() {
                     badge: supportInquiries.filter((i) => i.status === 'new').length,
                   },
                   {
+                    id: 'reviews',
+                    label: 'Customer Reviews',
+                    icon: Star,
+                    badge: reviewsList.filter((r) => (r.status || 'approved') === 'pending').length,
+                  },
+                  {
                     id: 'notifications',
                     label: 'Notifications',
                     icon: Bell,
@@ -1479,6 +1625,26 @@ export function AdminOffersPage() {
 
               <button
                 type="button"
+                onClick={() => setActiveTab('reviews')}
+                className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'reviews'
+                    ? 'bg-[#141210] text-white'
+                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Star className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Customer Reviews</span>
+                </span>
+                {reviewsList.filter((r) => (r.status || 'approved') === 'pending').length > 0 && (
+                  <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                    {reviewsList.filter((r) => (r.status || 'approved') === 'pending').length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setActiveTab('notifications')}
                 className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                   activeTab === 'notifications'
@@ -1533,6 +1699,9 @@ export function AdminOffersPage() {
                 supportInquiries={supportInquiries}
                 scratchOverview={scratchOverview}
                 notifications={notificationsList}
+                pendingReviewsCount={
+                  reviewsList.filter((r) => (r.status || 'approved') === 'pending').length
+                }
                 activeOffersCount={
                   analytics?.summary.activeOffers ??
                   offersList.filter((o) => o.status === 'active').length
@@ -1555,6 +1724,14 @@ export function AdminOffersPage() {
               <AdminSupportInboxPanel
                 inquiries={supportInquiries}
                 onUpdateInquiry={handleUpdateAdminSupportInquiry}
+              />
+            ) : activeTab === 'reviews' ? (
+              <AdminReviewsModerationPanel
+                reviews={reviewsList}
+                packages={adminPackages.length > 0 ? adminPackages : packages}
+                onUpdateReview={handleUpdateAdminReview}
+                onImportReviews={handleImportAdminReviews}
+                onDeleteReview={handleDeleteAdminReview}
               />
             ) : activeTab === 'notifications' ? (
               <AdminNotificationsPanel
@@ -1886,7 +2063,7 @@ export function AdminOffersPage() {
                         Scratch &amp; Win Configuration
                       </h2>
                       <p className="text-xs text-[#5D554B]">
-                        Control single-guest AED coupon timer duration, daily visitor limit, popup delay, and interactive audio.
+                        Control single-guest AED coupon timer duration, daily visitor limit, and popup delay.
                       </p>
                     </div>
                     <button
@@ -1898,7 +2075,7 @@ export function AdminOffersPage() {
                     </button>
                   </div>
 
-                  <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+                  <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 text-xs">
                     <label className="flex items-center gap-2.5 rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] px-3 py-2.5 font-semibold text-[#141210] cursor-pointer">
                       <input
                         type="checkbox"
@@ -1909,22 +2086,6 @@ export function AdminOffersPage() {
                         className="h-4 w-4 accent-[#B8531E]"
                       />
                       <span>Enable Scratch Popup</span>
-                    </label>
-
-                    <label className="flex items-center gap-2.5 rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] px-3 py-2.5 font-semibold text-[#141210] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={scratchSettingsDraft.soundEnabled}
-                        onChange={(e) =>
-                          setScratchSettingsDraft((p) => ({
-                            ...p,
-                            soundEnabled: e.target.checked,
-                          }))
-                        }
-                        className="h-4 w-4 accent-[#B8531E]"
-                      />
-                      <Volume2 className="h-3.5 w-3.5 text-[#B8531E]" aria-hidden="true" />
-                      <span>Enable Audio Effects</span>
                     </label>
 
                     <div>

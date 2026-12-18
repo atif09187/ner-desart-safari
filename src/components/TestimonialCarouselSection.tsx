@@ -110,15 +110,26 @@ export function TestimonialCarouselSection() {
       onBlurCapture={() => setIsPaused(false)}
     >
       <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-8">
-        <div data-scroll-reveal className="reveal-3d flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B8531E]">
+        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+          <div className="max-w-xl">
+            <p
+              data-scroll-reveal
+              className="reveal-3d text-[11px] font-semibold uppercase tracking-[0.22em] text-[#B8531E]"
+            >
               {t.offersSystem.testimonialsEyebrow}
             </p>
-            <h2 className="mt-1.5 font-display text-2xl sm:text-[1.85rem] lg:text-[2.1rem] font-semibold tracking-tight text-[#141210] [text-wrap:balance]">
+            <h2
+              data-scroll-reveal
+              data-reveal-delay="60"
+              className="reveal-3d mt-1.5 font-display text-[1.375rem] sm:text-[1.625rem] lg:text-[1.875rem] font-medium tracking-tight leading-[1.2] text-[#141210] [text-wrap:balance]"
+            >
               {t.offersSystem.testimonialsTitle}
             </h2>
-            <p className="mt-2 max-w-2xl text-xs sm:text-sm leading-relaxed text-[#5D554B]">
+            <p
+              data-scroll-reveal
+              data-reveal-delay="120"
+              className="reveal-3d mt-2 text-[14px] sm:text-[15px] leading-relaxed text-[#5D554B]"
+            >
               {t.offersSystem.testimonialsSubtitle}
             </p>
           </div>

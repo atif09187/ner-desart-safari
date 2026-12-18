@@ -18,8 +18,12 @@ import {
   Phone,
   Search,
   Settings,
+  ShieldCheck,
+  Star,
   Tag,
+  Trash2,
   TrendingUp,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -36,8 +40,15 @@ import {
   SupportInquiryRecord,
   SupportInquiryStatus,
 } from '../types/offers';
-import { ManagedSafariPackage, SiteSettings } from '../types/site';
+import {
+  CustomerReview,
+  CustomerReviewSource,
+  CustomerReviewStatus,
+  ManagedSafariPackage,
+  SiteSettings,
+} from '../types/site';
 import { calculatePackagePricing } from '../config/package-data';
+import { formatDubaiDateTimeLabel } from '../lib/dubai-time';
 import { CustomSelect } from './CustomSelect';
 import { downloadCsvFile } from '../utils/csv-export';
 import { WhatsAppIcon } from './WhatsAppIcon';
@@ -88,6 +99,7 @@ export type AdminConsoleTab =
   | 'offers'
   | 'scratch'
   | 'support'
+  | 'reviews'
   | 'notifications'
   | 'reports'
   | 'settings';
@@ -98,6 +110,8 @@ function notificationTypeStyle(type: AdminNotificationType): string {
       return 'border-[#116B3C]/30 bg-[#116B3C]/10 text-[#116B3C]';
     case 'support':
       return 'border-[#B8531E]/30 bg-[#B8531E]/10 text-[#943F13]';
+    case 'review':
+      return 'border-[#B45309]/40 bg-[#FEF3C7] text-[#92400E]';
     case 'coupon':
       return 'border-[#C68B3C]/40 bg-[#FEF3C7] text-[#92400E]';
     default:
@@ -111,6 +125,7 @@ export function AdminDashboardOverviewPanel({
   supportInquiries,
   scratchOverview,
   notifications = [],
+  pendingReviewsCount = 0,
   activeOffersCount,
   onNavigateTab,
 }: {
@@ -119,6 +134,7 @@ export function AdminDashboardOverviewPanel({
   supportInquiries: SupportInquiryRecord[];
   scratchOverview: ScratchAdminOverview | null;
   notifications?: AdminNotificationRecord[];
+  pendingReviewsCount?: number;
   activeOffersCount: number;
   onNavigateTab: (tab: AdminConsoleTab) => void;
 }) {
@@ -166,12 +182,12 @@ export function AdminDashboardOverviewPanel({
         </div>
 
         <div className="rounded-xl border border-[#D2C0A4] bg-white p-5">
-          <p className="text-xs font-medium text-[#5D554B]">Customers &amp; Support Desk</p>
+          <p className="text-xs font-medium text-[#5D554B]">Support, Reviews &amp; Alerts</p>
           <p className="mt-1.5 text-2xl font-semibold text-[#141210] tabular-nums">
-            {stats?.uniqueCustomers ?? 0} guests
+            {newSupportCount} new inquiries
           </p>
           <p className="mt-1 text-[11px] font-semibold text-[#B8531E] tabular-nums">
-            {newSupportCount} new support · {unreadAlertsCount} unread alerts
+            {pendingReviewsCount} pending reviews · {unreadAlertsCount} unread alerts
           </p>
         </div>
       </div>
@@ -1055,7 +1071,7 @@ export function AdminSupportInboxPanel({
     () => ({
       all: inquiries.length,
       new: inquiries.filter((i) => i.status === 'new').length,
-      in_progress: inquiries.filter((i) => i.status === 'in_progress').length,
+      read: inquiries.filter((i) => i.status === 'read').length,
       resolved: inquiries.filter((i) => i.status === 'resolved').length,
     }),
     [inquiries]
@@ -1067,6 +1083,7 @@ export function AdminSupportInboxPanel({
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
       if (!q) return true;
       return (
+        (item.inquiryReference || item.id).toLowerCase().includes(q) ||
         item.customerName.toLowerCase().includes(q) ||
         item.topic.toLowerCase().includes(q) ||
         item.message.toLowerCase().includes(q) ||
@@ -1076,6 +1093,26 @@ export function AdminSupportInboxPanel({
     });
   }, [inquiries, statusFilter, search]);
 
+  const statusBadgeClass = (status: SupportInquiryStatus) => {
+    switch (status) {
+      case 'resolved':
+        return 'border-[#116B3C]/30 bg-[#116B3C]/10 text-[#116B3C]';
+      case 'read':
+        return 'border-[#0369A1]/30 bg-[#0369A1]/10 text-[#0369A1]';
+      case 'in_progress':
+        return 'border-[#B45309]/30 bg-[#FEF3C7] text-[#92400E]';
+      default:
+        return 'border-[#B8531E]/40 bg-[#B8531E]/10 text-[#943F13]';
+    }
+  };
+
+  const statusLabel = (status: SupportInquiryStatus) => {
+    if (status === 'read') return 'Read';
+    if (status === 'resolved') return 'Resolved';
+    if (status === 'in_progress') return 'In Progress';
+    return 'New';
+  };
+
   return (
     <div className="rounded-xl border border-[#D2C0A4] bg-white shadow-xs overflow-hidden">
       <div className="border-b border-[#E5DAC8] p-5 space-y-4">
@@ -1083,14 +1120,14 @@ export function AdminSupportInboxPanel({
           <div>
             <h2 className="font-display text-xl font-semibold text-[#141210] flex items-center gap-2">
               <MessageSquare className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
-              <span>Customer Support &amp; Contact Inquiries</span>
+              <span>Customer Contact &amp; Support Inquiries</span>
             </h2>
             <p className="text-xs text-[#5D554B] tabular-nums">
-              {counts.new} new inquiries requiring follow-up · {counts.resolved} resolved
+              {counts.new} new · {counts.read} read · {counts.resolved} resolved
             </p>
           </div>
 
-          <div className="relative w-full sm:w-64">
+          <div className="relative w-full sm:w-72">
             <Search
               className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5D554B]"
               aria-hidden="true"
@@ -1099,7 +1136,7 @@ export function AdminSupportInboxPanel({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search guest, topic, message..."
+              placeholder="Search reference ID, guest, email, message..."
               className="w-full rounded-xl border border-[#D2C0A4] bg-[#FAF7F2] ps-8 pe-3 py-1.5 text-xs text-[#141210] min-h-[38px]"
             />
           </div>
@@ -1109,8 +1146,8 @@ export function AdminSupportInboxPanel({
           {(
             [
               { id: 'all', label: `All (${counts.all})` },
-              { id: 'new', label: `New Alerts (${counts.new})` },
-              { id: 'in_progress', label: `In Progress (${counts.in_progress})` },
+              { id: 'new', label: `New (${counts.new})` },
+              { id: 'read', label: `Read (${counts.read})` },
               { id: 'resolved', label: `Resolved (${counts.resolved})` },
             ] as const
           ).map((tab) => (
@@ -1133,7 +1170,7 @@ export function AdminSupportInboxPanel({
       {filtered.length === 0 ? (
         <div className="p-10 text-center text-xs text-[#5D554B]">
           {inquiries.length === 0
-            ? 'No customer inquiries submitted yet. Messages from Support & Contact pages arrive here live.'
+            ? 'No customer inquiries submitted yet. Messages from the Contact and Support pages arrive here immediately.'
             : 'No inquiries match the selected status or search filter.'}
         </div>
       ) : (
@@ -1141,54 +1178,111 @@ export function AdminSupportInboxPanel({
           {filtered.map((item) => {
             const draftVal = replyDrafts[item.id] ?? item.adminReply;
             const digitsPhone = item.customerPhone.replace(/\D/g, '');
+            const referenceId = item.inquiryReference || item.id;
+            const statusOptions = [
+              { value: 'new', label: 'New' },
+              { value: 'read', label: 'Read' },
+              ...(item.status === 'in_progress'
+                ? [{ value: 'in_progress', label: 'In Progress' }]
+                : []),
+              { value: 'resolved', label: 'Resolved' },
+            ];
             return (
               <div key={item.id} className="p-5 space-y-3">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div>
+                  <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded border border-[#141210]/20 bg-[#141210] px-2 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
+                        {referenceId}
+                      </span>
                       <span className="font-semibold text-sm text-[#141210]">
                         {item.customerName}
+                      </span>
+                      <span
+                        className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${statusBadgeClass(
+                          item.status
+                        )}`}
+                      >
+                        {statusLabel(item.status)}
                       </span>
                       <span className="rounded border border-[#D2C0A4] bg-[#FAF7F2] px-2 py-0.5 text-[10px] font-semibold uppercase text-[#5D554B]">
                         {item.source}
                       </span>
-                      <span className="text-xs font-semibold text-[#B8531E]">{item.topic}</span>
                     </div>
-                    <p className="mt-0.5 text-xs text-[#5D554B] tabular-nums">
-                      {item.createdAt.slice(0, 16).replace('T', ' ')}
-                      {item.customerPhone ? ` · ${item.customerPhone}` : ''}
-                      {item.customerEmail ? ` · ${item.customerEmail}` : ''}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5D554B] tabular-nums">
+                      <span>{formatDubaiDateTimeLabel(item.createdAt)}</span>
+                      {item.customerEmail && (
+                        <span className="font-medium text-[#141210] break-all">
+                          {item.customerEmail}
+                        </span>
+                      )}
+                      {item.customerPhone && <span>{item.customerPhone}</span>}
+                      {item.topic && (
+                        <span className="font-semibold text-[#B8531E]">{item.topic}</span>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2 min-w-[165px]">
-                    <CustomSelect
-                      size="sm"
-                      disabled={savingId === item.id}
-                      ariaLabel={`Status for ${item.customerName}`}
-                      value={item.status}
-                      onChange={async (val) => {
-                        setSavingId(item.id);
-                        try {
-                          await onUpdateInquiry(item.id, {
-                            status: val as SupportInquiryStatus,
-                          });
-                        } finally {
-                          setSavingId(null);
-                        }
-                      }}
-                      options={[
-                        { value: 'new', label: 'New Alert' },
-                        { value: 'in_progress', label: 'In Progress' },
-                        { value: 'resolved', label: 'Resolved' },
-                      ]}
-                    />
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {item.status === 'new' && (
+                      <button
+                        type="button"
+                        disabled={savingId === item.id}
+                        onClick={async () => {
+                          setSavingId(item.id);
+                          try {
+                            await onUpdateInquiry(item.id, { status: 'read' });
+                          } finally {
+                            setSavingId(null);
+                          }
+                        }}
+                        className="rounded-lg border border-[#0369A1]/40 bg-[#0369A1]/10 px-3 py-1.5 text-xs font-semibold text-[#0369A1] hover:bg-[#0369A1]/20 cursor-pointer disabled:opacity-60"
+                      >
+                        Mark Read
+                      </button>
+                    )}
+                    {item.status !== 'resolved' && (
+                      <button
+                        type="button"
+                        disabled={savingId === item.id}
+                        onClick={async () => {
+                          setSavingId(item.id);
+                          try {
+                            await onUpdateInquiry(item.id, { status: 'resolved' });
+                          } finally {
+                            setSavingId(null);
+                          }
+                        }}
+                        className="rounded-lg border border-[#116B3C]/40 bg-[#116B3C]/10 px-3 py-1.5 text-xs font-semibold text-[#116B3C] hover:bg-[#116B3C]/20 cursor-pointer disabled:opacity-60"
+                      >
+                        Mark Resolved
+                      </button>
+                    )}
+                    <div className="min-w-[140px]">
+                      <CustomSelect
+                        size="sm"
+                        disabled={savingId === item.id}
+                        ariaLabel={`Status for ${item.customerName}`}
+                        value={item.status}
+                        onChange={async (val) => {
+                          setSavingId(item.id);
+                          try {
+                            await onUpdateInquiry(item.id, {
+                              status: val as SupportInquiryStatus,
+                            });
+                          } finally {
+                            setSavingId(null);
+                          }
+                        }}
+                        options={statusOptions}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <p className="rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] p-3 text-xs leading-relaxed text-[#221E1A]">
+                <div className="rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] p-3.5 text-xs leading-relaxed text-[#221E1A] whitespace-pre-wrap break-words">
                   {item.message}
-                </p>
+                </div>
 
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <input
@@ -1197,7 +1291,7 @@ export function AdminSupportInboxPanel({
                     onChange={(e) =>
                       setReplyDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
                     }
-                    placeholder="Add internal follow-up or agent reply note..."
+                    placeholder="Add internal follow-up or resolution note..."
                     className="flex-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs text-[#141210]"
                   />
                   <button
@@ -1213,7 +1307,7 @@ export function AdminSupportInboxPanel({
                     }}
                     className="rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer"
                   >
-                    Save Reply Note
+                    Save Note
                   </button>
                   {digitsPhone.length >= 7 && (
                     <a
@@ -1625,6 +1719,7 @@ export function AdminNotificationsPanel({
   const jumpForType = (type: AdminNotificationType) => {
     if (type === 'booking') onNavigateTab('bookings');
     else if (type === 'support') onNavigateTab('support');
+    else if (type === 'review') onNavigateTab('reviews');
     else if (type === 'coupon') onNavigateTab('scratch');
     else onNavigateTab('settings');
   };
@@ -1666,8 +1761,9 @@ export function AdminNotificationsPanel({
             [
               { id: 'all', label: `All (${notifications.length})` },
               { id: 'unread', label: `Unread (${unreadCount})` },
+              { id: 'support', label: 'Inquiries' },
+              { id: 'review', label: 'Reviews' },
               { id: 'booking', label: 'Bookings' },
-              { id: 'support', label: 'Support' },
               { id: 'coupon', label: 'Coupons' },
               { id: 'system', label: 'System' },
             ] as const
@@ -1700,13 +1796,15 @@ export function AdminNotificationsPanel({
                 ? Calendar
                 : item.type === 'support'
                 ? MessageSquare
+                : item.type === 'review'
+                ? Star
                 : item.type === 'coupon'
                 ? Gift
                 : AlertCircle;
             return (
               <div
                 key={item.id}
-                className={`flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between ${
+                className={`flex flex-col gap-3 p-5 sm:flex-row sm:items-start sm:justify-between ${
                   item.isRead ? 'bg-white' : 'bg-[#FAF7F2]'
                 }`}
               >
@@ -1734,9 +1832,11 @@ export function AdminNotificationsPanel({
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 text-xs text-[#221E1A]">{item.message}</p>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#221E1A] whitespace-pre-wrap break-words">
+                      {item.message}
+                    </p>
                     <p className="mt-1 text-[11px] text-[#5D554B] tabular-nums">
-                      {item.createdAt.slice(0, 16).replace('T', ' ')}
+                      {formatDubaiDateTimeLabel(item.createdAt)}
                     </p>
                   </div>
                 </div>
@@ -2365,5 +2465,631 @@ export function AdminWebsiteSettingsPanel({
         </div>
       </div>
     </form>
+  );
+}
+
+export interface AdminHistoricalReviewImportInput {
+  customerName: string;
+  customerLocation?: string;
+  source: CustomerReviewSource;
+  rating: number;
+  reviewText: string;
+  submittedAt: string;
+  packageId?: string;
+  packageName?: string;
+  travelDate?: string;
+  travelerType?: string;
+  bookingReference?: string;
+  isVerifiedBooking?: boolean;
+  isFeatured?: boolean;
+  status?: CustomerReviewStatus;
+}
+
+export function AdminReviewsModerationPanel({
+  reviews,
+  packages,
+  onUpdateReview,
+  onImportReviews,
+  onDeleteReview,
+}: {
+  reviews: CustomerReview[];
+  packages: ManagedSafariPackage[];
+  onUpdateReview: (
+    id: string,
+    patch: { status?: CustomerReviewStatus; isFeatured?: boolean }
+  ) => Promise<void>;
+  onImportReviews: (items: AdminHistoricalReviewImportInput[]) => Promise<{ insertedCount: number }>;
+  onDeleteReview: (id: string) => Promise<void>;
+}) {
+  const [filter, setFilter] = useState<
+    'all' | 'pending' | 'approved' | 'rejected' | 'company' | 'google' | 'featured'
+  >('all');
+  const [search, setSearch] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importMode, setImportMode] = useState<'single' | 'json'>('single');
+  const [importing, setImporting] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  // Single historical import state
+  const [impSource, setImpSource] = useState<CustomerReviewSource>('company');
+  const [impName, setImpName] = useState('');
+  const [impLocation, setImpLocation] = useState('');
+  const [impRating, setImpRating] = useState('5');
+  const [impSubmittedAt, setImpSubmittedAt] = useState('');
+  const [impPackageId, setImpPackageId] = useState('');
+  const [impTravelerType, setImpTravelerType] = useState('');
+  const [impVerified, setImpVerified] = useState(false);
+  const [impFeatured, setImpFeatured] = useState(false);
+  const [impReviewText, setImpReviewText] = useState('');
+  const [jsonBatchInput, setJsonBatchInput] = useState('');
+
+  const counts = useMemo(() => {
+    const pending = reviews.filter((r) => (r.status || 'approved') === 'pending').length;
+    const approved = reviews.filter((r) => (r.status || 'approved') === 'approved').length;
+    const rejected = reviews.filter((r) => r.status === 'rejected').length;
+    const company = reviews.filter((r) => (r.source || 'company') === 'company').length;
+    const google = reviews.filter((r) => r.source === 'google').length;
+    const featured = reviews.filter(
+      (r) => Boolean(r.isFeatured) && (r.status || 'approved') === 'approved'
+    ).length;
+    return { all: reviews.length, pending, approved, rejected, company, google, featured };
+  }, [reviews]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return reviews.filter((rev) => {
+      const status = rev.status || 'approved';
+      const source = rev.source || 'company';
+      if (filter === 'pending' && status !== 'pending') return false;
+      if (filter === 'approved' && status !== 'approved') return false;
+      if (filter === 'rejected' && status !== 'rejected') return false;
+      if (filter === 'company' && source !== 'company') return false;
+      if (filter === 'google' && source !== 'google') return false;
+      if (filter === 'featured' && !(rev.isFeatured && status === 'approved')) return false;
+      if (!q) return true;
+      return (
+        rev.customerName.toLowerCase().includes(q) ||
+        rev.reviewText.toLowerCase().includes(q) ||
+        (rev.customerLocation || '').toLowerCase().includes(q) ||
+        (rev.packageName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [reviews, filter, search]);
+
+  const handleSingleImport = async (e: FormEvent) => {
+    e.preventDefault();
+    setImportFeedback(null);
+    if (!impSubmittedAt) {
+      setImportFeedback({
+        type: 'err',
+        text: 'Original submission date is required for historical reviews.',
+      });
+      return;
+    }
+    const chosenPkg = packages.find((p) => p.id === impPackageId);
+    setImporting(true);
+    try {
+      const res = await onImportReviews([
+        {
+          customerName: impName.trim(),
+          customerLocation: impLocation.trim() || undefined,
+          source: impSource,
+          rating: Number(impRating),
+          reviewText: impReviewText.trim(),
+          submittedAt: new Date(`${impSubmittedAt}T12:00:00Z`).toISOString(),
+          packageId: chosenPkg?.id || undefined,
+          packageName: chosenPkg?.name || undefined,
+          travelerType: impTravelerType || undefined,
+          isVerifiedBooking: impVerified,
+          isFeatured: impFeatured,
+          status: 'approved',
+        },
+      ]);
+      setImportFeedback({
+        type: 'ok',
+        text: `Imported ${res.insertedCount} verified historical review cleanly.`,
+      });
+      setImpName('');
+      setImpLocation('');
+      setImpSubmittedAt('');
+      setImpPackageId('');
+      setImpTravelerType('');
+      setImpVerified(false);
+      setImpFeatured(false);
+      setImpReviewText('');
+    } catch (err) {
+      setImportFeedback({ type: 'err', text: (err as Error).message });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleBatchImport = async (e: FormEvent) => {
+    e.preventDefault();
+    setImportFeedback(null);
+    setImporting(true);
+    try {
+      const parsed = JSON.parse(jsonBatchInput);
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      const res = await onImportReviews(items as AdminHistoricalReviewImportInput[]);
+      setImportFeedback({
+        type: 'ok',
+        text: `Imported ${res.insertedCount} historical review(s) preserving original dates & sources.`,
+      });
+      setJsonBatchInput('');
+    } catch (err) {
+      setImportFeedback({
+        type: 'err',
+        text: (err as Error).message || 'Invalid JSON array.',
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="rounded-xl border border-[#D2C0A4] bg-white shadow-xs overflow-hidden">
+        <div className="border-b border-[#E5DAC8] p-5 space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-[#141210] flex items-center gap-2">
+                <Star className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
+                <span>Customer Reviews Moderation &amp; Source Manager</span>
+              </h2>
+              <p className="text-xs text-[#5D554B] tabular-nums">
+                {counts.pending} awaiting approval · {counts.approved} published ·{' '}
+                {counts.featured}/5 homepage featured · Company ({counts.company}) &amp; Google (
+                {counts.google}) kept separate
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-56">
+                <Search
+                  className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5D554B]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search reviewer or text..."
+                  className="w-full rounded-xl border border-[#D2C0A4] bg-[#FAF7F2] ps-8 pe-3 py-1.5 text-xs text-[#141210] min-h-[38px]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setImportOpen((p) => !p);
+                  setImportFeedback(null);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#B8531E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#943F13] cursor-pointer min-h-[38px]"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{importOpen ? 'Close Import' : 'Import Historical Reviews'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'all', label: `All (${counts.all})` },
+                { id: 'pending', label: `Pending Approval (${counts.pending})` },
+                { id: 'approved', label: `Approved (${counts.approved})` },
+                { id: 'featured', label: `Featured (${counts.featured}/5)` },
+                { id: 'company', label: `Company Reviews (${counts.company})` },
+                { id: 'google', label: `Google Reviews (${counts.google})` },
+                { id: 'rejected', label: `Rejected (${counts.rejected})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                  filter === tab.id
+                    ? 'bg-[#141210] text-white'
+                    : 'border border-[#E5DAC8] bg-[#FAF7F2] text-[#5D554B] hover:bg-[#F2ECE1]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Historical Import Drawer */}
+        {importOpen && (
+          <div className="border-b border-[#E5DAC8] bg-[#FAF7F2] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#141210]">
+                  Import Genuine Historical Customer Feedback
+                </h3>
+                <p className="text-xs text-[#5D554B]">
+                  Preserve original submission dates and classify Company vs Google reviews separately.
+                </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-[#D2C0A4] bg-white p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setImportMode('single')}
+                  className={`rounded-md px-3 py-1 font-semibold cursor-pointer ${
+                    importMode === 'single' ? 'bg-[#141210] text-white' : 'text-[#5D554B]'
+                  }`}
+                >
+                  Single Entry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportMode('json')}
+                  className={`rounded-md px-3 py-1 font-semibold cursor-pointer ${
+                    importMode === 'json' ? 'bg-[#141210] text-white' : 'text-[#5D554B]'
+                  }`}
+                >
+                  Batch JSON
+                </button>
+              </div>
+            </div>
+
+            {importFeedback && (
+              <div
+                role="status"
+                className={`rounded-lg border px-3.5 py-2.5 text-xs font-semibold ${
+                  importFeedback.type === 'ok'
+                    ? 'border-[#116B3C]/30 bg-[#116B3C]/10 text-[#116B3C]'
+                    : 'border-[#B91C1C]/30 bg-[#FEF2F2] text-[#B91C1C]'
+                }`}
+              >
+                {importFeedback.text}
+              </div>
+            )}
+
+            {importMode === 'single' ? (
+              <form onSubmit={handleSingleImport} className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <CustomSelect
+                      label="Review Source *"
+                      value={impSource}
+                      onChange={(val) => setImpSource(val as CustomerReviewSource)}
+                      options={[
+                        { value: 'company', label: 'Company-Owned Review' },
+                        { value: 'google', label: 'Google-Sourced Review' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+                      Customer Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={impName}
+                      onChange={(e) => setImpName(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-sm text-[#141210] min-h-[40px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+                      Location (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={impLocation}
+                      onChange={(e) => setImpLocation(e.target.value)}
+                      placeholder="City / Country"
+                      className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-sm text-[#141210] min-h-[40px]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <div>
+                    <CustomSelect
+                      label="Star Rating *"
+                      value={impRating}
+                      onChange={setImpRating}
+                      options={[
+                        { value: '5', label: '5 Stars' },
+                        { value: '4', label: '4 Stars' },
+                        { value: '3', label: '3 Stars' },
+                        { value: '2', label: '2 Stars' },
+                        { value: '1', label: '1 Star' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+                      Original Date *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      max={new Date().toISOString().slice(0, 10)}
+                      value={impSubmittedAt}
+                      onChange={(e) => setImpSubmittedAt(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-sm text-[#141210] min-h-[40px]"
+                    />
+                  </div>
+                  <div>
+                    <CustomSelect
+                      label="Package (Optional)"
+                      value={impPackageId}
+                      onChange={setImpPackageId}
+                      options={[
+                        { value: '', label: 'General Safari' },
+                        ...packages.map((p) => ({ value: p.id, label: p.name })),
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <CustomSelect
+                      label="Traveler Type"
+                      value={impTravelerType}
+                      onChange={setImpTravelerType}
+                      options={[
+                        { value: '', label: 'Unspecified' },
+                        { value: 'couple', label: 'Couple' },
+                        { value: 'family', label: 'Family' },
+                        { value: 'solo', label: 'Solo' },
+                        { value: 'group', label: 'Group' },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+                    Genuine Customer Feedback *
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    maxLength={2000}
+                    value={impReviewText}
+                    onChange={(e) => setImpReviewText(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-sm text-[#141210]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 font-semibold text-[#141210] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={impVerified}
+                        onChange={(e) => setImpVerified(e.target.checked)}
+                        className="h-4 w-4 accent-[#B8531E]"
+                      />
+                      <span>Verified Guest</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 font-semibold text-[#141210] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={impFeatured}
+                        onChange={(e) => setImpFeatured(e.target.checked)}
+                        className="h-4 w-4 accent-[#B8531E]"
+                      />
+                      <span>Feature on Homepage (max 5)</span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={importing}
+                    className="rounded-lg bg-[#141210] px-5 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer disabled:opacity-60"
+                  >
+                    {importing ? 'Importing…' : 'Save Historical Review'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleBatchImport} className="space-y-3 text-xs">
+                <p className="text-[#5D554B]">
+                  Paste a JSON array of real exported reviews. Required keys per item:{' '}
+                  <code className="rounded bg-white px-1 py-0.5 font-mono">customerName</code>,{' '}
+                  <code className="rounded bg-white px-1 py-0.5 font-mono">
+                    source (&quot;company&quot; | &quot;google&quot;)
+                  </code>
+                  , <code className="rounded bg-white px-1 py-0.5 font-mono">rating (1-5)</code>,{' '}
+                  <code className="rounded bg-white px-1 py-0.5 font-mono">
+                    submittedAt (ISO/YYYY-MM-DD)
+                  </code>
+                  , <code className="rounded bg-white px-1 py-0.5 font-mono">reviewText</code>.
+                </p>
+                <textarea
+                  rows={5}
+                  required
+                  value={jsonBatchInput}
+                  onChange={(e) => setJsonBatchInput(e.target.value)}
+                  placeholder='[{"customerName":"...","source":"google","rating":5,"submittedAt":"2024-11-18","reviewText":"...","isFeatured":false}]'
+                  className="w-full rounded-lg border border-[#D2C0A4] bg-white p-3 font-mono text-xs text-[#141210]"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={importing}
+                    className="rounded-lg bg-[#141210] px-5 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer disabled:opacity-60"
+                  >
+                    {importing ? 'Importing Batch…' : 'Import JSON Batch'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Reviews Queue & Catalog */}
+        {filtered.length === 0 ? (
+          <div className="p-10 text-center text-xs text-[#5D554B]">
+            {reviews.length === 0
+              ? 'No customer reviews recorded yet. Newly submitted reviews appear here for moderation, and historical reviews can be imported above.'
+              : 'No reviews match the selected filter or search.'}
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E5DAC8]">
+            {filtered.map((rev) => {
+              const status = rev.status || 'approved';
+              const source = rev.source || 'company';
+              const originalDate = formatDubaiDateTimeLabel(rev.submittedAt || rev.createdAt);
+              return (
+                <div key={rev.id} className="p-5 space-y-3">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-[#141210]">
+                          {rev.customerName}
+                        </span>
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                            source === 'google'
+                              ? 'border-[#1A73E8]/30 bg-[#1A73E8]/10 text-[#1A73E8]'
+                              : 'border-[#B8531E]/30 bg-[#FAF7F2] text-[#943F13]'
+                          }`}
+                        >
+                          {source === 'google' ? 'Google Review' : 'Company Review'}
+                        </span>
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                            status === 'approved'
+                              ? 'border-[#116B3C]/30 bg-[#116B3C]/10 text-[#116B3C]'
+                              : status === 'rejected'
+                              ? 'border-[#B91C1C]/30 bg-[#FEF2F2] text-[#991B1B]'
+                              : 'border-[#B45309]/40 bg-[#FEF3C7] text-[#92400E]'
+                          }`}
+                        >
+                          {status}
+                        </span>
+                        {rev.isFeatured && status === 'approved' && (
+                          <span className="rounded border border-[#C68B3C]/50 bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-semibold text-[#92400E]">
+                            Homepage Featured
+                          </span>
+                        )}
+                        {rev.isVerifiedBooking && (
+                          <span className="inline-flex items-center gap-1 rounded border border-[#116B3C]/30 bg-[#116B3C]/10 px-2 py-0.5 text-[10px] font-semibold text-[#116B3C]">
+                            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                            Verified
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5D554B] tabular-nums">
+                        <span className="font-semibold text-[#B45309]">{rev.rating} ★</span>
+                        <span>Original Date: {originalDate}</span>
+                        {rev.customerLocation && <span>{rev.customerLocation}</span>}
+                        {rev.packageName && <span>{rev.packageName}</span>}
+                        {rev.bookingReference && (
+                          <span className="font-mono text-[#141210]">{rev.bookingReference}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {status !== 'approved' && (
+                        <button
+                          type="button"
+                          disabled={busyId === rev.id}
+                          onClick={async () => {
+                            setBusyId(rev.id);
+                            try {
+                              await onUpdateReview(rev.id, { status: 'approved' });
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="rounded-lg bg-[#116B3C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0C502C] cursor-pointer disabled:opacity-60"
+                        >
+                          Approve
+                        </button>
+                      )}
+                      {status !== 'rejected' && (
+                        <button
+                          type="button"
+                          disabled={busyId === rev.id}
+                          onClick={async () => {
+                            setBusyId(rev.id);
+                            try {
+                              await onUpdateReview(rev.id, { status: 'rejected' });
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="rounded-lg border border-[#B91C1C]/30 bg-[#FEF2F2] px-3 py-1.5 text-xs font-semibold text-[#991B1B] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-60"
+                        >
+                          Reject
+                        </button>
+                      )}
+                      {status === 'approved' && (
+                        <button
+                          type="button"
+                          disabled={busyId === rev.id}
+                          onClick={async () => {
+                            setBusyId(rev.id);
+                            try {
+                              await onUpdateReview(rev.id, { isFeatured: !rev.isFeatured });
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 ${
+                            rev.isFeatured
+                              ? 'border-[#C68B3C] bg-[#FEF3C7] text-[#92400E]'
+                              : 'border-[#D2C0A4] bg-[#FAF7F2] text-[#141210] hover:bg-[#F2ECE1]'
+                          }`}
+                        >
+                          {rev.isFeatured ? 'Unfeature' : 'Feature on Home'}
+                        </button>
+                      )}
+                      {confirmDeleteId === rev.id ? (
+                        <button
+                          type="button"
+                          disabled={busyId === rev.id}
+                          onClick={async () => {
+                            setBusyId(rev.id);
+                            try {
+                              await onDeleteReview(rev.id);
+                              setConfirmDeleteId(null);
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="rounded-lg bg-[#B91C1C] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          Confirm Delete
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(rev.id)}
+                          aria-label={`Delete review by ${rev.customerName}`}
+                          className="rounded-lg border border-[#E5DAC8] p-1.5 text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] p-3 text-xs leading-relaxed text-[#221E1A] whitespace-pre-wrap break-words">
+                    {rev.reviewText}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

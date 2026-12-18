@@ -2,7 +2,6 @@ import { BUSINESS_CONFIG, buildBusinessWhatsAppUrl } from '../config/business.js
 import { CONTACT_CONFIG } from '../config/contact-config';
 import { GALLERY_LIST } from '../config/image-config';
 import { SAFARI_PACKAGES } from '../config/package-data';
-import { DEMONSTRATION_REVIEWS } from '../config/reviews-config';
 import { CONFIGURED_OFFERS, GENERAL_FAQS } from '../config/website-config';
 import {
   CustomerReview,
@@ -15,9 +14,6 @@ import {
   SupportConversation,
 } from '../types/site';
 
-const REVIEWS_STORAGE_KEY = 'ddst_guest_reviews_v2';
-const LEGACY_REVIEWS_STORAGE_KEY = 'ddst_demo_reviews_v1';
-const REVIEW_COOLDOWN_KEY = 'ddst_review_last_submit_v1';
 const CONVERSATION_STORAGE_KEY = 'ddst_support_conversation_v1';
 
 export function isValidHttpUrl(url: string): boolean {
@@ -41,10 +37,14 @@ export function isValidReviewPhotoSrc(src: string): boolean {
 }
 
 export function computeReviewStats(reviews: CustomerReview[]): ReviewStats {
-  const genuineReviews = reviews.filter((r) => !r.isDemonstration);
+  const approvedReviews = reviews.filter((r) => !r.status || r.status === 'approved');
   const counts: Record<1 | 2 | 3 | 4 | 5, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
   let sum = 0;
-  for (const r of genuineReviews) {
+  let companyCount = 0;
+  let googleCount = 0;
+  let featuredCount = 0;
+
+  for (const r of approvedReviews) {
     const clamped = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 0))) as
       | 1
       | 2
@@ -53,10 +53,21 @@ export function computeReviewStats(reviews: CustomerReview[]): ReviewStats {
       | 5;
     counts[clamped] += 1;
     sum += clamped;
+    if (r.source === 'google') googleCount += 1;
+    else companyCount += 1;
+    if (r.isFeatured) featuredCount += 1;
   }
-  const totalCount = genuineReviews.length;
+
+  const totalCount = approvedReviews.length;
   const averageRating = totalCount > 0 ? Math.round((sum / totalCount) * 10) / 10 : 0;
-  return { totalCount, averageRating, counts };
+  return {
+    totalCount,
+    companyCount,
+    googleCount,
+    featuredCount,
+    averageRating,
+    counts,
+  };
 }
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
@@ -135,33 +146,9 @@ function readFileAsDataUrl(file: File): Promise<string | undefined> {
 }
 
 export const localSiteService = {
-  loadReviews(): CustomerReview[] {
-    if (typeof window === 'undefined') return [];
-    try {
-      const raw = window.localStorage.getItem(REVIEWS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          return (parsed as CustomerReview[]).filter((r) => !r.isDemonstration);
-        }
-      }
-      const legacyRaw = window.localStorage.getItem(LEGACY_REVIEWS_STORAGE_KEY);
-      if (legacyRaw) {
-        const parsed = JSON.parse(legacyRaw);
-        if (Array.isArray(parsed)) {
-          return (parsed as (CustomerReview & { status?: string })[]).filter(
-            (r) => (!r.status || r.status === 'approved') && !r.isDemonstration
-          );
-        }
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  },
-
   async submitCustomerReview(params: {
     customerName: string;
+    customerLocation?: string;
     rating: number;
     reviewText: string;
     bookingReference?: string;
@@ -171,7 +158,15 @@ export const localSiteService = {
     travelerType?: string;
     photoFile?: File | null;
     honeypot?: string;
-  }): Promise<{ ok: boolean; review?: CustomerReview; isVerifiedBooking: boolean; error?: string }> {
+    formLoadedAt?: number;
+    clientRequestId?: string;
+  }): Promise<{
+    ok: boolean;
+    status?: 'pending';
+    review?: CustomerReview;
+    isVerifiedBooking: boolean;
+    error?: string;
+  }> {
     if (params.honeypot && params.honeypot.trim().length > 0) {
       return { ok: false, isVerifiedBooking: false, error: 'Submission blocked.' };
     }
@@ -194,11 +189,11 @@ export const localSiteService = {
         error: 'Please select a star rating from 1 to 5.',
       };
     }
-    if (cleanText.length < 15 || cleanText.length > 2000) {
+    if (cleanText.length < 15 || cleanText.length > 1200) {
       return {
         ok: false,
         isVerifiedBooking: false,
-        error: 'Please write a review between 15 and 2,000 characters.',
+        error: 'Please write a review between 15 and 1,200 characters.',
       };
     }
     if (/https?:\/\/|www\.|<[^>]+>/i.test(cleanText) || /<[^>]+>/.test(cleanName)) {
@@ -207,19 +202,6 @@ export const localSiteService = {
         isVerifiedBooking: false,
         error: 'Links and HTML tags are not permitted inside customer reviews.',
       };
-    }
-
-    try {
-      const lastSubmit = Number(window.localStorage.getItem(REVIEW_COOLDOWN_KEY) || 0);
-      if (lastSubmit > 0 && Date.now() - lastSubmit < 30000) {
-        return {
-          ok: false,
-          isVerifiedBooking: false,
-          error: 'Please wait a moment before submitting another review.',
-        };
-      }
-    } catch {
-      // Ignore storage availability
     }
 
     let photoUrl: string | undefined;
@@ -241,41 +223,56 @@ export const localSiteService = {
       photoUrl = await readFileAsDataUrl(params.photoFile);
     }
 
-    const cleanRef = params.bookingReference?.trim().toUpperCase() || undefined;
-    const isVerifiedBooking = Boolean(cleanRef && /^DDST-[A-Z0-9-]{4,}$/.test(cleanRef));
-
-    const cleanTravelDate = params.travelDate?.trim() || undefined;
-    const cleanTravelerType = params.travelerType?.trim() || undefined;
-
-    const record: CustomerReview = {
-      id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      customerName: cleanName,
-      rating,
-      reviewText: cleanText,
-      bookingReference: cleanRef,
-      packageId: params.packageId || undefined,
-      packageName: params.packageName || undefined,
-      travelDate: cleanTravelDate,
-      travelerType: cleanTravelerType,
-      photoUrl,
-      isVerifiedBooking,
-      isDemonstration: false,
-      createdAt: new Date().toISOString(),
-    };
-
     try {
-      const raw = window.localStorage.getItem(REVIEWS_STORAGE_KEY);
-      const existingLocal = raw && Array.isArray(JSON.parse(raw)) ? (JSON.parse(raw) as CustomerReview[]) : [];
-      window.localStorage.setItem(
-        REVIEWS_STORAGE_KEY,
-        JSON.stringify([record, ...existingLocal].slice(0, 50))
-      );
-      window.localStorage.setItem(REVIEW_COOLDOWN_KEY, String(Date.now()));
-    } catch {
-      // Ignore quota errors
-    }
+      const resp = await fetch('/api/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: cleanName,
+          customerLocation: params.customerLocation?.trim() || undefined,
+          rating,
+          reviewText: cleanText,
+          bookingReference: params.bookingReference?.trim().toUpperCase() || undefined,
+          packageId: params.packageId || undefined,
+          packageName: params.packageName || undefined,
+          travelDate: params.travelDate?.trim() || undefined,
+          travelerType: params.travelerType?.trim() || undefined,
+          photoUrl,
+          website: params.honeypot || '',
+          formLoadedAt: params.formLoadedAt,
+          clientRequestId: params.clientRequestId,
+        }),
+      });
 
-    return { ok: true, review: record, isVerifiedBooking };
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        status?: 'pending';
+        review?: CustomerReview;
+        isVerifiedBooking?: boolean;
+        error?: string;
+      };
+
+      if (!resp.ok || !data.review) {
+        return {
+          ok: false,
+          isVerifiedBooking: false,
+          error: data.error || 'Unable to submit your review right now. Please try again.',
+        };
+      }
+
+      return {
+        ok: true,
+        status: 'pending',
+        review: data.review,
+        isVerifiedBooking: Boolean(data.isVerifiedBooking),
+      };
+    } catch {
+      return {
+        ok: false,
+        isVerifiedBooking: false,
+        error: 'Network error while submitting your review. Please try again.',
+      };
+    }
   },
 
   loadSupportConversation(): SupportConversation | null {
