@@ -500,6 +500,58 @@ export function applyPackageOverrides<
     .sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
 }
 
+export interface PaymentRecord {
+  id: string;
+  bookingId: string;
+  bookingReference: string;
+  customerName: string;
+  customerEmail?: string;
+  amountAed: number;
+  discountAed: number;
+  paymentMethod: BookingPaymentMethod;
+  paymentStatus: BookingPaymentStatus;
+  recordedBy?: string;
+  notes?: string;
+  paidAt?: string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AdminActivityLog {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetCollection: string;
+  targetId?: string | null;
+  summary: string;
+  createdAt: string;
+}
+
+export type SupportChatStatus = 'open' | 'pending' | 'resolved';
+
+export interface SupportConversationRecord {
+  id: string;
+  ownerUid?: string | null;
+  visitorKey: string;
+  customerName: string;
+  customerEmail: string;
+  customerWhatsapp?: string;
+  topic: string;
+  status: SupportInquiryStatus | SupportChatStatus;
+  lastMessageText: string;
+  lastSender: 'customer' | 'agent';
+  unreadByAdmin: boolean;
+  unreadCount?: number;
+  ackSent?: boolean;
+  customerTypingAt?: string | null;
+  agentTypingAt?: string | null;
+  customerLastSeenAt?: string | null;
+  adminLastSeenAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export function isValidSafeAssetOrHttpUrl(url?: string | null): boolean {
   if (!url) return true;
   const trimmed = url.trim();

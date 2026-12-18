@@ -1,22 +1,30 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   BarChart3,
   Bell,
   Calendar,
+  Check,
   CheckCheck,
   CheckCircle2,
+  Database,
   Download,
   Edit3,
   Eye,
+  FileSpreadsheet,
   Gift,
   Globe,
+  Image,
   Mail,
   MapPin,
   MessageSquare,
   Package,
   Phone,
+  Plus,
+  RefreshCw,
   Search,
+  Send,
   Settings,
   ShieldCheck,
   Star,
@@ -28,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AdminActivityLog,
   AdminNotificationRecord,
   AdminNotificationType,
   BookingOrderStatus,
@@ -35,8 +44,11 @@ import {
   BookingPaymentStatus,
   BookingRecord,
   CustomerSummaryRecord,
+  PaymentRecord,
   RevenueReportSummary,
   ScratchAdminOverview,
+  SupportChatStatus,
+  SupportConversationRecord,
   SupportInquiryRecord,
   SupportInquiryStatus,
 } from '../types/offers';
@@ -44,14 +56,17 @@ import {
   CustomerReview,
   CustomerReviewSource,
   CustomerReviewStatus,
+  ManagedGalleryAsset,
   ManagedSafariPackage,
   SiteSettings,
+  SupportMessage,
 } from '../types/site';
 import { calculatePackagePricing } from '../config/package-data';
-import { formatDubaiDateTimeLabel } from '../lib/dubai-time';
+import { formatDubaiDateTimeLabel, getDubaiDateIso } from '../lib/dubai-time';
 import { CustomSelect } from './CustomSelect';
-import { downloadCsvFile } from '../utils/csv-export';
+import { downloadCsvFile, downloadExcelFile } from '../utils/csv-export';
 import { WhatsAppIcon } from './WhatsAppIcon';
+import { subscribeSupportConversationMessages } from '../services/firebase-service';
 
 export interface AdminBookingStats {
   totalBookings: number;
@@ -98,10 +113,13 @@ export type AdminConsoleTab =
   | 'packages'
   | 'offers'
   | 'scratch'
+  | 'live_chat'
   | 'support'
   | 'reviews'
+  | 'gallery'
   | 'notifications'
   | 'reports'
+  | 'logs'
   | 'settings';
 
 function notificationTypeStyle(type: AdminNotificationType): string {
@@ -123,7 +141,9 @@ export function AdminDashboardOverviewPanel({
   stats,
   bookings,
   supportInquiries,
+  supportConversationsCount = 0,
   scratchOverview,
+  revenueReport,
   notifications = [],
   pendingReviewsCount = 0,
   activeOffersCount,
@@ -132,7 +152,9 @@ export function AdminDashboardOverviewPanel({
   stats: AdminBookingStats | null;
   bookings: BookingRecord[];
   supportInquiries: SupportInquiryRecord[];
+  supportConversationsCount?: number;
   scratchOverview: ScratchAdminOverview | null;
+  revenueReport?: RevenueReportSummary | null;
   notifications?: AdminNotificationRecord[];
   pendingReviewsCount?: number;
   activeOffersCount: number;
@@ -143,40 +165,97 @@ export function AdminDashboardOverviewPanel({
   const recentAlerts = notifications.slice(0, 5);
   const recentBookings = bookings.slice(0, 6);
 
+  const dubaiToday = useMemo(() => getDubaiDateIso(new Date()), []);
+  const todaysBookings = useMemo(
+    () => bookings.filter((b) => getDubaiDateIso(new Date(b.createdAt)) === dubaiToday),
+    [bookings, dubaiToday]
+  );
+  const todaysRevenueAed = useMemo(
+    () =>
+      todaysBookings
+        .filter((b) => b.bookingStatus !== 'cancelled')
+        .reduce((sum, b) => sum + (Number(b.finalAmountAed) || 0), 0),
+    [todaysBookings]
+  );
+
+  // Build real 14-day revenue & booking trend strictly from actual records
+  const chartSeries = useMemo(() => {
+    if (revenueReport?.dailyTrend && revenueReport.dailyTrend.length > 0) {
+      return revenueReport.dailyTrend.slice(0, 14).reverse();
+    }
+    const map = new Map<string, { date: string; bookingsCount: number; revenueAed: number }>();
+    for (const b of bookings) {
+      if (b.bookingStatus === 'cancelled') continue;
+      const d = getDubaiDateIso(new Date(b.createdAt));
+      const cur = map.get(d) || { date: d, bookingsCount: 0, revenueAed: 0 };
+      cur.bookingsCount += 1;
+      cur.revenueAed += Number(b.finalAmountAed) || 0;
+      map.set(d, cur);
+    }
+    return [...map.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
+  }, [bookings, revenueReport]);
+
+  const maxChartRev = useMemo(
+    () => Math.max(1, ...chartSeries.map((c) => c.revenueAed)),
+    [chartSeries]
+  );
+
+  const statusBreakdown = useMemo(() => {
+    const total = Math.max(1, bookings.length);
+    const items = [
+      { label: 'Pending', count: stats?.pendingBookings ?? 0, color: '#D97706' },
+      { label: 'Confirmed', count: stats?.confirmedBookings ?? 0, color: '#116B3C' },
+      { label: 'Completed', count: stats?.completedBookings ?? 0, color: '#0369A1' },
+      { label: 'Cancelled', count: stats?.cancelledBookings ?? 0, color: '#B91C1C' },
+    ];
+    return items.map((item) => ({
+      ...item,
+      pct: bookings.length > 0 ? Math.round((item.count / total) * 100) : 0,
+    }));
+  }, [bookings.length, stats]);
+
   return (
     <div className="space-y-6">
-      {/* Operational Revenue & Funnel KPIs */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {/* Operational Revenue & Funnel KPIs (Strictly Real Data) */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <div className="rounded-xl border border-[#D2C0A4] bg-white p-5">
-          <p className="text-xs font-medium text-[#5D554B]">Total Booking Revenue</p>
+          <p className="text-xs font-medium text-[#5D554B]">Today&apos;s Bookings (Dubai)</p>
           <p className="mt-1.5 text-2xl font-semibold text-[#141210] tabular-nums">
-            AED {(stats?.grossRevenueAed ?? 0).toLocaleString('en-US')}
-          </p>
-          <p className="mt-1 text-[11px] text-[#5D554B] tabular-nums">
-            Collected Paid: AED {(stats?.collectedRevenueAed ?? 0).toLocaleString('en-US')}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-[#D2C0A4] bg-white p-5">
-          <p className="text-xs font-medium text-[#5D554B]">Orders &amp; Pending Queue</p>
-          <p className="mt-1.5 text-2xl font-semibold text-[#141210] tabular-nums">
-            {stats?.totalBookings ?? 0}{' '}
-            <span className="text-sm font-semibold text-[#B45309]">
-              ({stats?.pendingBookings ?? 0} pending)
-            </span>
+            {todaysBookings.length}
           </p>
           <p className="mt-1 text-[11px] text-[#116B3C] tabular-nums">
-            Confirmed: {stats?.confirmedBookings ?? 0} · Completed: {stats?.completedBookings ?? 0}
+            Today&apos;s Value: AED {todaysRevenueAed.toLocaleString('en-US')}
           </p>
         </div>
 
         <div className="rounded-xl border border-[#D2C0A4] bg-white p-5">
-          <p className="text-xs font-medium text-[#5D554B]">Scratch Claims &amp; Offers</p>
+          <p className="text-xs font-medium text-[#5D554B]">Total Bookings</p>
+          <p className="mt-1.5 text-2xl font-semibold text-[#141210] tabular-nums">
+            {stats?.totalBookings ?? 0}
+          </p>
+          <p className="mt-1 text-[11px] text-[#5D554B] tabular-nums">
+            Pending: <strong className="text-[#B45309]">{stats?.pendingBookings ?? 0}</strong> ·
+            Confirmed: <strong className="text-[#116B3C]">{stats?.confirmedBookings ?? 0}</strong>
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-[#D2C0A4] bg-white p-5">
+          <p className="text-xs font-medium text-[#5D554B]">Received Revenue</p>
+          <p className="mt-1.5 text-2xl font-semibold text-[#116B3C] tabular-nums">
+            AED {(stats?.collectedRevenueAed ?? 0).toLocaleString('en-US')}
+          </p>
+          <p className="mt-1 text-[11px] text-[#5D554B] tabular-nums">
+            Gross Active: AED {(stats?.grossRevenueAed ?? 0).toLocaleString('en-US')}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-[#D2C0A4] bg-white p-5">
+          <p className="text-xs font-medium text-[#5D554B]">Offers &amp; Scratch Claims</p>
           <p className="mt-1.5 text-2xl font-semibold text-[#141210] tabular-nums">
             {scratchOverview?.claimsCountToday ?? 0} today
           </p>
           <p className="mt-1 text-[11px] text-[#5D554B] tabular-nums">
-            Live Offers: {activeOffersCount} · Coupon Savings: AED{' '}
+            Live Offers: {activeOffersCount} · Savings: AED{' '}
             {(stats?.totalCouponDiscountsAed ?? 0).toLocaleString('en-US')}
           </p>
         </div>
@@ -184,11 +263,134 @@ export function AdminDashboardOverviewPanel({
         <div className="rounded-xl border border-[#D2C0A4] bg-white p-5">
           <p className="text-xs font-medium text-[#5D554B]">Support, Reviews &amp; Alerts</p>
           <p className="mt-1.5 text-2xl font-semibold text-[#141210] tabular-nums">
-            {newSupportCount} new inquiries
+            {newSupportCount + supportConversationsCount} threads
           </p>
           <p className="mt-1 text-[11px] font-semibold text-[#B8531E] tabular-nums">
             {pendingReviewsCount} pending reviews · {unreadAlertsCount} unread alerts
           </p>
+        </div>
+      </div>
+
+      {/* Live Analytics Charts (Rendered Directly from Recorded Data) */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="lg:col-span-8 rounded-xl border border-[#D2C0A4] bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[#141210]">
+                Bookings &amp; Revenue Trend
+              </h2>
+              <p className="text-[11px] text-[#5D554B]">
+                Live daily totals from actual recorded reservations (cancelled excluded)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('reports')}
+              className="text-xs font-semibold text-[#B8531E] hover:underline cursor-pointer"
+            >
+              Full Revenue Ledger
+            </button>
+          </div>
+
+          {chartSeries.length === 0 ? (
+            <div className="flex h-44 items-center justify-center rounded-lg border border-dashed border-[#D2C0A4] bg-[#FAF7F2] text-xs text-[#5D554B]">
+              No bookings recorded yet. Real daily revenue bars appear automatically as orders arrive.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <svg
+                viewBox="0 0 640 200"
+                className="w-full min-w-[460px] h-48"
+                role="img"
+                aria-label="Daily Safari booking revenue bar chart"
+              >
+                {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+                  const y = 165 - ratio * 135;
+                  return (
+                    <line
+                      key={ratio}
+                      x1="40"
+                      y1={y}
+                      x2="625"
+                      y2={y}
+                      stroke="#E5DAC8"
+                      strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                    />
+                  );
+                })}
+                {chartSeries.map((point, idx) => {
+                  const slotWidth = 580 / Math.max(1, chartSeries.length);
+                  const barWidth = Math.min(34, Math.max(12, slotWidth * 0.6));
+                  const x = 44 + idx * slotWidth + (slotWidth - barWidth) / 2;
+                  const barHeight = Math.max(4, (point.revenueAed / maxChartRev) * 130);
+                  const y = 165 - barHeight;
+                  return (
+                    <g key={point.date}>
+                      <rect
+                        x={x}
+                        y={y}
+                        width={barWidth}
+                        height={barHeight}
+                        rx="4"
+                        fill="#B8531E"
+                      />
+                      <text
+                        x={x + barWidth / 2}
+                        y={y - 5}
+                        textAnchor="middle"
+                        fontSize="10"
+                        fill="#141210"
+                        fontWeight="600"
+                      >
+                        {point.revenueAed >= 1000
+                          ? `${(point.revenueAed / 1000).toFixed(1)}k`
+                          : point.revenueAed}
+                      </text>
+                      <text
+                        x={x + barWidth / 2}
+                        y="184"
+                        textAnchor="middle"
+                        fontSize="10"
+                        fill="#5D554B"
+                      >
+                        {point.date.slice(5)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-4 rounded-xl border border-[#D2C0A4] bg-white p-5 space-y-4">
+          <h2 className="font-display text-lg font-semibold text-[#141210]">
+            Order Fulfillment Mix
+          </h2>
+          {bookings.length === 0 ? (
+            <p className="py-12 text-center text-xs text-[#5D554B]">
+              No booking statuses recorded yet.
+            </p>
+          ) : (
+            <div className="space-y-3 text-xs tabular-nums">
+              {statusBreakdown.map((row) => (
+                <div key={row.label}>
+                  <div className="flex justify-between mb-1">
+                    <span className="font-semibold text-[#141210]">{row.label}</span>
+                    <span className="text-[#5D554B]">
+                      {row.count} ({row.pct}%)
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#F2ECE1]">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${row.pct}%`, backgroundColor: row.color }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -266,7 +468,7 @@ export function AdminDashboardOverviewPanel({
             Brand, WhatsApp &amp; Banner
           </p>
           <p className="mt-0.5 text-xs text-[#5D554B]">
-            Configure announcement bar, contact desk, and hero text.
+            Configure announcement bar, contact channels, and hero text.
           </p>
         </button>
       </div>
@@ -452,57 +654,71 @@ export function AdminBookingsOrdersPanel({
     });
   }, [bookings, search, statusFilter, paymentFilter, fromDate, toDate]);
 
+  const exportHeaders = [
+    'Booking Reference',
+    'Channel',
+    'Created At',
+    'Customer Name',
+    'Phone / WhatsApp',
+    'Email',
+    'Package',
+    'Travel Date',
+    'Slot',
+    'Paying Guests',
+    'Children 1-5 (Free)',
+    'Private Vehicle',
+    'Pickup Location',
+    'Original AED',
+    'Package Discount AED',
+    'Coupon Discount AED',
+    'Coupon Code',
+    'Final Total AED',
+    'Order Status',
+    'Payment Status',
+    'Payment Method',
+    'Admin Notes',
+  ];
+
+  const exportRows = () =>
+    filtered.map((b) => [
+      b.bookingReference,
+      b.bookingChannel === 'whatsapp_inquiry' ? 'WhatsApp Inquiry' : 'Direct Request',
+      b.createdAt,
+      b.customerName,
+      b.customerPhone,
+      b.customerEmail,
+      b.packageName,
+      b.travelDate,
+      b.preferredTime,
+      b.adults + (b.olderChildren || 0),
+      b.smallChildren,
+      b.privateVehicle ? 'Yes' : 'No',
+      b.pickupLocation,
+      b.originalAmountAed,
+      b.packageDiscountAed,
+      b.promoDiscountAed,
+      b.couponCode || '',
+      b.finalAmountAed,
+      b.bookingStatus,
+      b.paymentStatus,
+      b.paymentMethod,
+      b.adminNotes,
+    ]);
+
   const handleExportCsv = () => {
     downloadCsvFile(
       `dubai-safari-bookings-${new Date().toISOString().slice(0, 10)}.csv`,
-      [
-        'Booking Reference',
-        'Channel',
-        'Created At',
-        'Customer Name',
-        'Phone / WhatsApp',
-        'Email',
-        'Package',
-        'Travel Date',
-        'Slot',
-        'Paying Guests',
-        'Children 1-5 (Free)',
-        'Private Vehicle',
-        'Pickup Location',
-        'Original AED',
-        'Package Discount AED',
-        'Coupon Discount AED',
-        'Coupon Code',
-        'Final Total AED',
-        'Order Status',
-        'Payment Status',
-        'Payment Method',
-        'Admin Notes',
-      ],
-      filtered.map((b) => [
-        b.bookingReference,
-        b.bookingChannel === 'whatsapp_inquiry' ? 'WhatsApp Inquiry' : 'Direct Request',
-        b.createdAt,
-        b.customerName,
-        b.customerPhone,
-        b.customerEmail,
-        b.packageName,
-        b.travelDate,
-        b.preferredTime,
-        b.adults + (b.olderChildren || 0),
-        b.smallChildren,
-        b.privateVehicle ? 'Yes' : 'No',
-        b.pickupLocation,
-        b.originalAmountAed,
-        b.packageDiscountAed,
-        b.promoDiscountAed,
-        b.couponCode || '',
-        b.finalAmountAed,
-        b.bookingStatus,
-        b.paymentStatus,
-        b.paymentMethod,
-        b.adminNotes,
-      ])
+      exportHeaders,
+      exportRows()
+    );
+  };
+
+  const handleExportExcel = () => {
+    downloadExcelFile(
+      `dubai-safari-bookings-${new Date().toISOString().slice(0, 10)}.xlsx`,
+      'Bookings',
+      exportHeaders,
+      exportRows()
     );
   };
 
@@ -518,14 +734,24 @@ export function AdminBookingsOrdersPanel({
               Showing {filtered.length} of {bookings.length} recorded reservations
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] transition-colors cursor-pointer min-h-[38px]"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Export Orders CSV</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] transition-colors cursor-pointer min-h-[38px]"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#116B3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C502C] transition-colors cursor-pointer min-h-[38px]"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Export Excel (.xlsx)</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -986,10 +1212,45 @@ export function AdminCustomersCrmPanel({
                 ])
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer min-h-[38px]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[38px]"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Export Customers CSV</span>
+            <span>CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadExcelFile(
+                `dubai-safari-customers-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                'Customers',
+                [
+                  'Customer Name',
+                  'Phone / WhatsApp',
+                  'Email',
+                  'Total Bookings',
+                  'Confirmed Bookings',
+                  'Total Spent AED',
+                  'Total Saved AED',
+                  'Last Tour Date',
+                  'Booking References',
+                ],
+                filtered.map((c) => [
+                  c.customerName,
+                  c.customerPhone,
+                  c.customerEmail,
+                  c.bookingsCount,
+                  c.confirmedBookingsCount,
+                  c.totalSpentAed,
+                  c.totalSavedAed,
+                  c.lastTourDate,
+                  c.bookingReferences.join(' | '),
+                ])
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#116B3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C502C] cursor-pointer min-h-[38px]"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Export Excel (.xlsx)</span>
           </button>
         </div>
       </div>
@@ -1052,20 +1313,567 @@ export function AdminCustomersCrmPanel({
   );
 }
 
+export interface AdminSupportThreadItem extends SupportConversationRecord {
+  messages?: SupportMessage[];
+}
+
+const ADMIN_QUICK_REPLY_TEMPLATES = [
+  {
+    label: 'Pickup Window',
+    text: 'Hotel pickup in Dubai takes place between 2:30 PM and 3:15 PM for Evening Safari (8:00 AM–8:30 AM for Morning Safari). Exact driver details arrive via WhatsApp beforehand.',
+  },
+  {
+    label: 'Private 4x4 Rate',
+    text: 'A Private 4x4 Land Cruiser can be reserved exclusively for your party for up to 6 guests with custom pickup timing and direct dune routing.',
+  },
+  {
+    label: 'Dietary & BBQ',
+    text: 'Our evening desert camp buffet includes fresh vegetarian, vegan, gluten-free, and Halal grilled dishes at no extra charge.',
+  },
+  {
+    label: 'Free Reschedule',
+    text: 'You can reschedule or cancel free of charge up to 24 hours before your safari pickup time. Let us know your preferred new date or booking reference.',
+  },
+  {
+    label: 'Booking Help',
+    text: 'Happy to check that for you! Could you please share your booking reference or preferred tour date and number of guests?',
+  },
+];
+
+function isRecentIso(iso?: string | null, maxAgeMs = 6500): boolean {
+  if (!iso) return false;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) && Date.now() - parsed < maxAgeMs;
+}
+
+function normalizeLiveChatStatus(raw?: string): SupportChatStatus {
+  if (raw === 'resolved') return 'resolved';
+  if (raw === 'pending' || raw === 'read') return 'pending';
+  return 'open';
+}
+
+export function AdminLiveChatPanel({
+  conversations,
+  supportOnline,
+  onToggleOnline,
+  onSendReply,
+  onUpdateStatus,
+  onMarkSeen,
+  onAdminTyping,
+}: {
+  conversations: AdminSupportThreadItem[];
+  supportOnline: boolean;
+  onToggleOnline: (nextOnline: boolean) => Promise<void>;
+  onSendReply: (
+    conversationId: string,
+    text: string,
+    status?: SupportChatStatus
+  ) => Promise<void>;
+  onUpdateStatus: (conversationId: string, status: SupportChatStatus) => Promise<void>;
+  onMarkSeen: (conversationId: string) => Promise<void>;
+  onAdminTyping: (conversationId: string, isTyping: boolean) => void;
+}) {
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | SupportChatStatus>('all');
+  const [search, setSearch] = useState('');
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [togglingOnline, setTogglingOnline] = useState(false);
+  const [firestoreMessages, setFirestoreMessages] = useState<SupportMessage[]>([]);
+  const [, setTick] = useState(0);
+
+  // Periodically refresh typing indicator expiration
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((n) => n + 1), 2000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Pick initial or preserve selected conversation
+  useEffect(() => {
+    if (conversations.length === 0) {
+      setSelectedConvId(null);
+      return;
+    }
+    if (!selectedConvId || !conversations.some((c) => c.id === selectedConvId)) {
+      setSelectedConvId(conversations[0].id);
+    }
+  }, [conversations, selectedConvId]);
+
+  const activeConv = useMemo(
+    () => conversations.find((c) => c.id === selectedConvId) || null,
+    [conversations, selectedConvId]
+  );
+
+  // Subscribe to Firestore subcollection if active
+  useEffect(() => {
+    if (!selectedConvId) {
+      setFirestoreMessages([]);
+      return;
+    }
+    return subscribeSupportConversationMessages(selectedConvId, (msgs) => {
+      if (msgs.length > 0) {
+        setFirestoreMessages(msgs);
+      }
+    });
+  }, [selectedConvId]);
+
+  // Mark customer messages seen automatically when opening a thread with unread items
+  useEffect(() => {
+    if (!activeConv) return;
+    const hasUnread =
+      (Number(activeConv.unreadCount) || 0) > 0 ||
+      Boolean(activeConv.unreadByAdmin) ||
+      (activeConv.messages || []).some((m) => m.sender === 'customer' && m.status !== 'seen');
+    if (hasUnread) {
+      void onMarkSeen(activeConv.id);
+    }
+  }, [activeConv?.id, activeConv?.unreadCount, activeConv?.unreadByAdmin, onMarkSeen]);
+
+  const counts = useMemo(() => {
+    let open = 0;
+    let pending = 0;
+    let resolved = 0;
+    let unreadTotal = 0;
+    for (const c of conversations) {
+      const st = normalizeLiveChatStatus(c.status);
+      if (st === 'open') open += 1;
+      else if (st === 'pending') pending += 1;
+      else resolved += 1;
+      unreadTotal += Number(c.unreadCount) || (c.unreadByAdmin ? 1 : 0);
+    }
+    return { all: conversations.length, open, pending, resolved, unreadTotal };
+  }, [conversations]);
+
+  const filteredConversations = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return conversations.filter((conv) => {
+      const st = normalizeLiveChatStatus(conv.status);
+      if (statusFilter !== 'all' && st !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        conv.customerName.toLowerCase().includes(q) ||
+        conv.customerEmail.toLowerCase().includes(q) ||
+        conv.id.toLowerCase().includes(q) ||
+        (conv.lastMessageText || '').toLowerCase().includes(q) ||
+        (conv.messages || []).some((m) => m.text.toLowerCase().includes(q))
+      );
+    });
+  }, [conversations, statusFilter, search]);
+
+  const displayedMessages = useMemo(() => {
+    if (!activeConv) return [];
+    const base = activeConv.messages && activeConv.messages.length > 0 ? activeConv.messages : [];
+    if (firestoreMessages.length > base.length) {
+      return firestoreMessages;
+    }
+    return base;
+  }, [activeConv, firestoreMessages]);
+
+  const statusPillClass = (status: SupportChatStatus) => {
+    if (status === 'resolved') return 'border-[#116B3C]/35 bg-[#116B3C]/10 text-[#116B3C]';
+    if (status === 'pending') return 'border-[#B45309]/35 bg-[#FEF3C7] text-[#92400E]';
+    return 'border-[#B8531E]/35 bg-[#B8531E]/10 text-[#943F13]';
+  };
+
+  const handleReplyInput = (val: string) => {
+    setReplyText(val);
+    if (activeConv) {
+      onAdminTyping(activeConv.id, val.trim().length > 0);
+    }
+  };
+
+  const handleSubmitReply = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeConv || sendingReply) return;
+    const text = replyText.trim();
+    if (!text) return;
+    setSendingReply(true);
+    try {
+      onAdminTyping(activeConv.id, false);
+      const nextStatus =
+        normalizeLiveChatStatus(activeConv.status) === 'resolved' ? 'open' : normalizeLiveChatStatus(activeConv.status);
+      await onSendReply(activeConv.id, text, nextStatus);
+      setReplyText('');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-[#D2C0A4] bg-white shadow-xs overflow-hidden">
+      {/* Header Toolbar */}
+      <div className="flex flex-col gap-3 border-b border-[#E5DAC8] p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="font-display text-xl font-semibold text-[#141210] flex items-center gap-2">
+            <MessageSquare className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
+            <span>Live Chat</span>
+            {counts.unreadTotal > 0 && (
+              <span className="rounded-full bg-[#B8531E] px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums">
+                {counts.unreadTotal} unread
+              </span>
+            )}
+          </h2>
+          <p className="text-xs text-[#5D554B] tabular-nums">
+            {counts.open} open · {counts.pending} pending · {counts.resolved} resolved
+          </p>
+        </div>
+
+        {/* Online / Offline Availability Toggle */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={togglingOnline}
+            onClick={async () => {
+              setTogglingOnline(true);
+              try {
+                await onToggleOnline(!supportOnline);
+              } finally {
+                setTogglingOnline(false);
+              }
+            }}
+            className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              supportOnline
+                ? 'border-[#116B3C]/40 bg-[#116B3C]/10 text-[#116B3C] hover:bg-[#116B3C]/15'
+                : 'border-[#D2C0A4] bg-[#FAF7F2] text-[#5D554B] hover:bg-[#F2ECE1]'
+            }`}
+          >
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                supportOnline ? 'bg-[#16A34A]' : 'bg-[#9CA3AF]'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Support Status: {supportOnline ? 'Online' : 'Offline'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filters & Search */}
+      <div className="flex flex-col gap-3 border-b border-[#E5DAC8] bg-[#FAF7F2]/60 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              { id: 'all', label: `All (${counts.all})` },
+              { id: 'open', label: `Open (${counts.open})` },
+              { id: 'pending', label: `Pending (${counts.pending})` },
+              { id: 'resolved', label: `Resolved (${counts.resolved})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setStatusFilter(tab.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                statusFilter === tab.id
+                  ? 'bg-[#141210] text-white'
+                  : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:bg-[#F2ECE1]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search
+            className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5D554B]"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search customer, email, ID, message..."
+            className="w-full rounded-xl border border-[#D2C0A4] bg-white ps-8 pe-3 py-1.5 text-xs text-[#141210] min-h-[36px]"
+          />
+        </div>
+      </div>
+
+      {/* Split Inbox & Conversation View */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[540px]">
+        {/* Thread List */}
+        <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[#E5DAC8] divide-y divide-[#E5DAC8] max-h-[580px] overflow-y-auto">
+          {filteredConversations.length === 0 ? (
+            <div className="p-8 text-center text-xs text-[#5D554B]">
+              {conversations.length === 0
+                ? 'No customer live chats yet. Conversations started via the Support button appear here in real time.'
+                : 'No conversations match your current filter or search.'}
+            </div>
+          ) : (
+            filteredConversations.map((conv) => {
+              const st = normalizeLiveChatStatus(conv.status);
+              const unread = Number(conv.unreadCount) || (conv.unreadByAdmin ? 1 : 0);
+              const customerTyping = isRecentIso(conv.customerTypingAt);
+              const selected = selectedConvId === conv.id;
+              return (
+                <button
+                  key={conv.id}
+                  type="button"
+                  onClick={() => setSelectedConvId(conv.id)}
+                  className={`w-full text-start p-4 transition-colors cursor-pointer ${
+                    selected ? 'bg-[#FAF7F2] border-s-2 border-s-[#B8531E]' : 'bg-white hover:bg-[#FAF7F2]/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-xs text-[#141210] truncate">
+                      {conv.customerName}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {unread > 0 && (
+                        <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                          {unread}
+                        </span>
+                      )}
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold capitalize ${statusPillClass(
+                          st
+                        )}`}
+                      >
+                        {st}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[#5D554B] truncate">{conv.customerEmail}</p>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-[#78716C]">
+                    <span className="font-mono truncate">ID: {conv.id.slice(-10)}</span>
+                    <span className="tabular-nums shrink-0">
+                      {formatDubaiDateTimeLabel(conv.updatedAt)}
+                    </span>
+                  </div>
+                  <p
+                    className={`mt-1.5 text-xs truncate ${
+                      customerTyping ? 'italic font-medium text-[#B8531E]' : 'text-[#5D554B]'
+                    }`}
+                  >
+                    {customerTyping ? 'Customer is typing...' : conv.lastMessageText || 'Conversation opened'}
+                  </p>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Active Conversation Pane */}
+        <div className="lg:col-span-8 flex flex-col bg-white">
+          {!activeConv ? (
+            <div className="flex-1 flex items-center justify-center p-10 text-xs text-[#5D554B]">
+              Select a conversation to view messages and reply.
+            </div>
+          ) : (
+            <>
+              {/* Active Customer Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DAC8] bg-[#FAF7F2] px-5 py-3.5 text-xs">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-sm text-[#141210]">
+                      {activeConv.customerName}
+                    </span>
+                    <span className="rounded border border-[#D2C0A4] bg-white px-2 py-0.5 font-mono text-[10px] text-[#5D554B]">
+                      {activeConv.id}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[#5D554B]">
+                    {activeConv.customerEmail}
+                    {isRecentIso(activeConv.customerTypingAt) && (
+                      <span className="ms-2 font-semibold italic text-[#B8531E]">
+                        · Typing...
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                {/* Open / Pending / Resolved Status Actions */}
+                <div className="inline-flex rounded-lg border border-[#D2C0A4] bg-white p-0.5">
+                  {(['open', 'pending', 'resolved'] as SupportChatStatus[]).map((st) => {
+                    const current = normalizeLiveChatStatus(activeConv.status);
+                    const activeBtn = current === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => void onUpdateStatus(activeConv.id, st)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold capitalize cursor-pointer transition-colors ${
+                          activeBtn
+                            ? st === 'resolved'
+                              ? 'bg-[#116B3C] text-white'
+                              : st === 'pending'
+                              ? 'bg-[#B45309] text-white'
+                              : 'bg-[#141210] text-white'
+                            : 'text-[#5D554B] hover:text-[#141210]'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Message Feed */}
+              <div className="flex-1 max-h-[340px] overflow-y-auto p-5 space-y-3 bg-[#FAF7F2]/40">
+                {displayedMessages.length === 0 ? (
+                  <div className="rounded-lg border border-[#E5DAC8] bg-white p-4 text-xs text-[#5D554B]">
+                    Waiting for customer&apos;s first message...
+                  </div>
+                ) : (
+                  displayedMessages.map((m) => {
+                    const isAgent = m.sender === 'agent';
+                    return (
+                      <div
+                        key={m.id}
+                        className={`flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}
+                      >
+                        <span className="text-[10px] font-medium text-[#5D554B] mb-0.5">
+                          {isAgent
+                            ? m.isAutoAck
+                              ? 'Auto Acknowledgment'
+                              : 'Support (You)'
+                            : activeConv.customerName}
+                        </span>
+                        <div
+                          className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                            isAgent
+                              ? 'rounded-be-sm bg-[#141210] text-white'
+                              : 'rounded-bs-sm border border-[#D2C0A4] bg-white text-[#141210]'
+                          }`}
+                        >
+                          {m.text}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[#5D554B] tabular-nums">
+                          <span>{formatDubaiDateTimeLabel(m.timestamp)}</span>
+                          {isAgent && (
+                            <span className="inline-flex items-center gap-0.5">
+                              {m.status === 'seen' ? (
+                                <>
+                                  <CheckCheck className="h-3 w-3 text-[#116B3C]" aria-hidden="true" />
+                                  <span className="text-[#116B3C] font-semibold">Seen</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Check className="h-3 w-3 text-[#78716C]" aria-hidden="true" />
+                                  <span>Delivered</span>
+                                </>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+
+                {isRecentIso(activeConv.customerTypingAt) && (
+                  <div className="flex flex-col items-start">
+                    <span className="text-[10px] font-medium text-[#5D554B] mb-0.5">
+                      {activeConv.customerName}
+                    </span>
+                    <div className="rounded-2xl rounded-bs-sm border border-[#D2C0A4] bg-white px-3.5 py-2 text-xs italic text-[#5D554B]">
+                      {activeConv.customerName} is typing...
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Reply Templates + Reply Form */}
+              <div className="border-t border-[#E5DAC8] bg-white p-4 space-y-3">
+                <div>
+                  <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#5D554B]">
+                    Quick Reply Templates
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ADMIN_QUICK_REPLY_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.label}
+                        type="button"
+                        onClick={() => handleReplyInput(tpl.text)}
+                        className="rounded-md border border-[#D2C0A4] bg-[#FAF7F2] px-2.5 py-1 text-[11px] font-semibold text-[#141210] hover:border-[#B8531E] cursor-pointer"
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <form onSubmit={handleSubmitReply} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={replyText}
+                    onChange={(e) => handleReplyInput(e.target.value)}
+                    placeholder={`Reply to ${activeConv.customerName}...`}
+                    className="flex-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2.5 text-xs text-[#141210]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingReply || !replyText.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#B8531E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#943F13] cursor-pointer disabled:opacity-55"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{sendingReply ? 'Sending...' : 'Send Reply'}</span>
+                  </button>
+                </form>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AdminSupportInboxPanel({
   inquiries,
   onUpdateInquiry,
+  supportConversations = [],
+  onSendSupportReply,
+  onUpdateSupportConvStatus,
 }: {
   inquiries: SupportInquiryRecord[];
   onUpdateInquiry: (
     id: string,
     patch: { status?: SupportInquiryStatus; adminReply?: string }
   ) => Promise<void>;
+  supportConversations?: SupportConversationRecord[];
+  onSendSupportReply?: (
+    conversationId: string,
+    text: string,
+    status: SupportInquiryStatus
+  ) => Promise<void>;
+  onUpdateSupportConvStatus?: (
+    conversationId: string,
+    status: SupportInquiryStatus
+  ) => Promise<void>;
 }) {
+  const [viewMode, setViewMode] = useState<'inquiries' | 'live_chat'>('inquiries');
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
+  const [liveMessages, setLiveMessages] = useState<SupportMessage[]>([]);
+  const [liveReplyText, setLiveReplyText] = useState('');
+  const [sendingLiveReply, setSendingLiveReply] = useState(false);
+
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | SupportInquiryStatus>('all');
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (!selectedConvId && supportConversations.length > 0) {
+      setSelectedConvId(supportConversations[0].id);
+    }
+  }, [selectedConvId, supportConversations]);
+
+  useEffect(() => {
+    if (viewMode !== 'live_chat' || !selectedConvId) {
+      setLiveMessages([]);
+      return;
+    }
+    return subscribeSupportConversationMessages(selectedConvId, (msgs) => {
+      setLiveMessages(msgs);
+    });
+  }, [viewMode, selectedConvId]);
+
+  const activeConv = useMemo(
+    () => supportConversations.find((c) => c.id === selectedConvId) || null,
+    [supportConversations, selectedConvId]
+  );
 
   const counts = useMemo(
     () => ({
@@ -1113,6 +1921,20 @@ export function AdminSupportInboxPanel({
     return 'New';
   };
 
+  const exportInquiriesRows = () =>
+    filtered.map((item) => [
+      item.inquiryReference || item.id,
+      item.source,
+      item.status,
+      item.customerName,
+      item.customerEmail,
+      item.customerPhone,
+      item.topic,
+      item.message,
+      item.adminReply,
+      item.createdAt,
+    ]);
+
   return (
     <div className="rounded-xl border border-[#D2C0A4] bg-white shadow-xs overflow-hidden">
       <div className="border-b border-[#E5DAC8] p-5 space-y-4">
@@ -1120,52 +1942,250 @@ export function AdminSupportInboxPanel({
           <div>
             <h2 className="font-display text-xl font-semibold text-[#141210] flex items-center gap-2">
               <MessageSquare className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
-              <span>Customer Contact &amp; Support Inquiries</span>
+              <span>Contact Inquiries &amp; Live Support</span>
             </h2>
             <p className="text-xs text-[#5D554B] tabular-nums">
-              {counts.new} new · {counts.read} read · {counts.resolved} resolved
+              {counts.new} new inquiries · {supportConversations.length} real-time support chats
             </p>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search
-              className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5D554B]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search reference ID, guest, email, message..."
-              className="w-full rounded-xl border border-[#D2C0A4] bg-[#FAF7F2] ps-8 pe-3 py-1.5 text-xs text-[#141210] min-h-[38px]"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode('inquiries')}
+                className={`rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
+                  viewMode === 'inquiries' ? 'bg-[#141210] text-white' : 'text-[#5D554B]'
+                }`}
+              >
+                Inquiries ({inquiries.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('live_chat')}
+                className={`rounded-md px-3 py-1.5 font-semibold cursor-pointer ${
+                  viewMode === 'live_chat' ? 'bg-[#141210] text-white' : 'text-[#5D554B]'
+                }`}
+              >
+                Live Support ({supportConversations.length})
+              </button>
+            </div>
+
+            {viewMode === 'inquiries' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsvFile(
+                      `dubai-safari-inquiries-${new Date().toISOString().slice(0, 10)}.csv`,
+                      ['Reference', 'Source', 'Status', 'Name', 'Email', 'Phone', 'Topic', 'Message', 'Admin Reply', 'Created At'],
+                      exportInquiriesRows()
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadExcelFile(
+                      `dubai-safari-inquiries-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                      'Inquiries',
+                      ['Reference', 'Source', 'Status', 'Name', 'Email', 'Phone', 'Topic', 'Message', 'Admin Reply', 'Created At'],
+                      exportInquiriesRows()
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#116B3C] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0C502C] cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Excel</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              { id: 'all', label: `All (${counts.all})` },
-              { id: 'new', label: `New (${counts.new})` },
-              { id: 'read', label: `Read (${counts.read})` },
-              { id: 'resolved', label: `Resolved (${counts.resolved})` },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                statusFilter === tab.id
-                  ? 'bg-[#141210] text-white'
-                  : 'border border-[#E5DAC8] bg-[#FAF7F2] text-[#5D554B] hover:bg-[#F2ECE1]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        {viewMode === 'inquiries' && (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All (${counts.all})` },
+                  { id: 'new', label: `New (${counts.new})` },
+                  { id: 'read', label: `Read (${counts.read})` },
+                  { id: 'resolved', label: `Resolved (${counts.resolved})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                    statusFilter === tab.id
+                      ? 'bg-[#141210] text-white'
+                      : 'border border-[#E5DAC8] bg-[#FAF7F2] text-[#5D554B] hover:bg-[#F2ECE1]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search
+                className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5D554B]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search reference ID, guest, email, message..."
+                className="w-full rounded-xl border border-[#D2C0A4] bg-[#FAF7F2] ps-8 pe-3 py-1.5 text-xs text-[#141210] min-h-[38px]"
+              />
+            </div>
+          </div>
+        )}
       </div>
+
+      {viewMode === 'live_chat' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[420px]">
+          <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[#E5DAC8] divide-y divide-[#E5DAC8] max-h-[520px] overflow-y-auto">
+            {supportConversations.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#5D554B]">
+                No real-time Firestore support conversations yet. When visitors message on /support, threads appear here live.
+              </div>
+            ) : (
+              supportConversations.map((conv) => (
+                <button
+                  key={conv.id}
+                  type="button"
+                  onClick={() => setSelectedConvId(conv.id)}
+                  className={`w-full text-start p-4 transition-colors cursor-pointer ${
+                    selectedConvId === conv.id ? 'bg-[#FAF7F2]' : 'bg-white hover:bg-[#FAF7F2]/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-xs text-[#141210] truncate">
+                      {conv.customerName}
+                    </span>
+                    {conv.unreadByAdmin && (
+                      <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        New
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] font-medium text-[#B8531E] truncate">
+                    {conv.topic}
+                  </p>
+                  <p className="mt-1 text-xs text-[#5D554B] truncate">{conv.lastMessageText}</p>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="lg:col-span-8 flex flex-col">
+            {!activeConv ? (
+              <div className="flex-1 flex items-center justify-center p-10 text-xs text-[#5D554B]">
+                Select a customer support conversation to view live messages and reply.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5DAC8] bg-[#FAF7F2] px-5 py-3 text-xs">
+                  <div>
+                    <p className="font-semibold text-[#141210]">
+                      {activeConv.customerName} · {activeConv.topic}
+                    </p>
+                    <p className="text-[11px] text-[#5D554B]">
+                      {activeConv.customerEmail || 'No email'}
+                      {activeConv.customerWhatsapp ? ` · ${activeConv.customerWhatsapp}` : ''}
+                    </p>
+                  </div>
+                  {onUpdateSupportConvStatus && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdateSupportConvStatus(
+                          activeConv.id,
+                          activeConv.status === 'resolved' ? 'in_progress' : 'resolved'
+                        )
+                      }
+                      className="rounded-lg border border-[#116B3C]/40 bg-[#116B3C]/10 px-3 py-1.5 text-xs font-semibold text-[#116B3C] cursor-pointer"
+                    >
+                      {activeConv.status === 'resolved' ? 'Reopen Thread' : 'Mark Resolved'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex-1 max-h-[340px] overflow-y-auto p-5 space-y-3 bg-[#FAF7F2]/40">
+                  {liveMessages.length === 0 ? (
+                    <div className="rounded-lg border border-[#E5DAC8] bg-white p-3 text-xs text-[#221E1A]">
+                      {activeConv.lastMessageText}
+                    </div>
+                  ) : (
+                    liveMessages.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`flex flex-col ${m.sender === 'agent' ? 'items-end' : 'items-start'}`}
+                      >
+                        <span className="text-[10px] font-medium text-[#5D554B] mb-0.5">
+                          {m.sender === 'agent' ? 'Support (You)' : activeConv.customerName}
+                        </span>
+                        <div
+                          className={`max-w-[80%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                            m.sender === 'agent'
+                              ? 'bg-[#141210] text-white'
+                              : 'border border-[#D2C0A4] bg-white text-[#141210]'
+                          }`}
+                        >
+                          {m.text}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {onSendSupportReply && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const text = liveReplyText.trim();
+                      if (!text || sendingLiveReply) return;
+                      setSendingLiveReply(true);
+                      try {
+                        await onSendSupportReply(activeConv.id, text, 'in_progress');
+                        setLiveReplyText('');
+                      } finally {
+                        setSendingLiveReply(false);
+                      }
+                    }}
+                    className="flex gap-2 border-t border-[#E5DAC8] p-4 bg-white"
+                  >
+                    <input
+                      type="text"
+                      value={liveReplyText}
+                      onChange={(e) => setLiveReplyText(e.target.value)}
+                      placeholder="Reply to customer in real time..."
+                      className="flex-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs text-[#141210]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingLiveReply || !liveReplyText.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#B8531E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#943F13] cursor-pointer disabled:opacity-60"
+                    >
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Send Reply</span>
+                    </button>
+                  </form>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
 
       {filtered.length === 0 ? (
         <div className="p-10 text-center text-xs text-[#5D554B]">
@@ -1325,6 +2345,8 @@ export function AdminSupportInboxPanel({
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );
@@ -1877,8 +2899,10 @@ export function AdminNotificationsPanel({
 
 export function AdminRevenueReportsPanel({
   report,
+  paymentRecords = [],
 }: {
   report: RevenueReportSummary | null;
+  paymentRecords?: PaymentRecord[];
 }) {
   const maxDailyRev = useMemo(
     () => Math.max(1, ...(report?.dailyTrend || []).map((d) => d.revenueAed)),
@@ -1900,17 +2924,29 @@ export function AdminRevenueReportsPanel({
       : 0;
   const whatsappPct = Math.max(0, 100 - directPct);
 
+  const revenueHeaders = ['Package', 'Bookings', 'Guests', 'Coupon Savings AED', 'Net Revenue AED'];
+  const revenueRows = report.byPackage.map((row) => [
+    row.packageName,
+    row.bookingsCount,
+    row.guestsCount,
+    row.couponSavingsAed,
+    row.revenueAed,
+  ]);
+
   const handleExportRevenueCsv = () => {
     downloadCsvFile(
       `dubai-safari-revenue-report-${new Date().toISOString().slice(0, 10)}.csv`,
-      ['Package', 'Bookings', 'Guests', 'Coupon Savings AED', 'Net Revenue AED'],
-      report.byPackage.map((row) => [
-        row.packageName,
-        row.bookingsCount,
-        row.guestsCount,
-        row.couponSavingsAed,
-        row.revenueAed,
-      ])
+      revenueHeaders,
+      revenueRows
+    );
+  };
+
+  const handleExportRevenueExcel = () => {
+    downloadExcelFile(
+      `dubai-safari-revenue-report-${new Date().toISOString().slice(0, 10)}.xlsx`,
+      'Package Revenue',
+      revenueHeaders,
+      revenueRows
     );
   };
 
@@ -1920,7 +2956,7 @@ export function AdminRevenueReportsPanel({
         <div>
           <h2 className="font-display text-xl font-semibold text-[#141210] flex items-center gap-2">
             <BarChart3 className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
-            <span>Revenue, Collections &amp; Channel Breakdown</span>
+            <span>Revenue, Collections &amp; Payment Ledger</span>
           </h2>
           <p className="text-xs text-[#5D554B] tabular-nums">
             Calculated from {report.activeBookings} active bookings ({report.cancelledBookings}{' '}
@@ -1928,14 +2964,24 @@ export function AdminRevenueReportsPanel({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportRevenueCsv}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer min-h-[38px]"
-        >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Export Package Revenue CSV</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportRevenueCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[38px]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportRevenueExcel}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#116B3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C502C] cursor-pointer min-h-[38px]"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Export Excel (.xlsx)</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Row */}
@@ -2153,6 +3199,123 @@ export function AdminRevenueReportsPanel({
           </div>
         )}
       </div>
+
+      {/* Payment & Collection Ledger */}
+      <div className="rounded-xl border border-[#D2C0A4] bg-white shadow-xs overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5DAC8] px-5 py-4">
+          <div>
+            <h3 className="font-display text-lg font-semibold text-[#141210]">
+              Payment &amp; Collection Records
+            </h3>
+            <p className="text-xs text-[#5D554B] tabular-nums">
+              {paymentRecords.length} payment ledger entries synchronized with orders
+            </p>
+          </div>
+          {paymentRecords.length > 0 && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsvFile(
+                    `dubai-safari-payments-${new Date().toISOString().slice(0, 10)}.csv`,
+                    ['Payment ID', 'Booking Ref', 'Customer', 'Amount AED', 'Discount AED', 'Method', 'Status', 'Paid At', 'Created At'],
+                    paymentRecords.map((p) => [
+                      p.id,
+                      p.bookingReference,
+                      p.customerName,
+                      p.amountAed,
+                      p.discountAed,
+                      p.paymentMethod,
+                      p.paymentStatus,
+                      p.paidAt || '',
+                      p.createdAt,
+                    ])
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#141210] cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadExcelFile(
+                    `dubai-safari-payments-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                    'Payments',
+                    ['Payment ID', 'Booking Ref', 'Customer', 'Amount AED', 'Discount AED', 'Method', 'Status', 'Paid At', 'Created At'],
+                    paymentRecords.map((p) => [
+                      p.id,
+                      p.bookingReference,
+                      p.customerName,
+                      p.amountAed,
+                      p.discountAed,
+                      p.paymentMethod,
+                      p.paymentStatus,
+                      p.paidAt || '',
+                      p.createdAt,
+                    ])
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-[#116B3C] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Excel</span>
+              </button>
+            </div>
+          )}
+        </div>
+        {paymentRecords.length === 0 ? (
+          <div className="p-8 text-center text-xs text-[#5D554B]">
+            No payment records logged yet. New bookings and payment status updates generate ledger entries automatically.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="border-b border-[#E5DAC8] bg-[#FAF7F2] text-[11px] font-semibold uppercase tracking-wider text-[#5D554B]">
+                <tr>
+                  <th className="px-4 py-3">Booking Ref</th>
+                  <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Amount</th>
+                  <th className="px-4 py-3">Discounts</th>
+                  <th className="px-4 py-3">Method</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Updated</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5DAC8]">
+                {paymentRecords.slice(0, 100).map((p) => (
+                  <tr key={p.id} className="hover:bg-[#FAF7F2]/60">
+                    <td className="px-4 py-3 font-mono font-semibold text-[#141210]">
+                      {p.bookingReference}
+                    </td>
+                    <td className="px-4 py-3">{p.customerName}</td>
+                    <td className="px-4 py-3 font-semibold text-[#116B3C]">
+                      AED {p.amountAed.toLocaleString('en-US')}
+                    </td>
+                    <td className="px-4 py-3 text-[#B8531E]">
+                      AED {p.discountAed.toLocaleString('en-US')}
+                    </td>
+                    <td className="px-4 py-3 capitalize">{p.paymentMethod.replace('_', ' ')}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`inline-flex rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${paymentStatusBadgeClass(
+                          p.paymentStatus
+                        )}`}
+                      >
+                        {p.paymentStatus.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-[#5D554B]">
+                      {formatDubaiDateTimeLabel(p.updatedAt || p.createdAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -2160,9 +3323,23 @@ export function AdminRevenueReportsPanel({
 export function AdminWebsiteSettingsPanel({
   settings,
   onSaveSettings,
+  firebaseStatus,
+  onTestFirebase,
+  onSyncFirestoreDefaults,
+  syncingFirestore = false,
 }: {
   settings: SiteSettings | null;
   onSaveSettings: (patch: Partial<SiteSettings>) => Promise<void>;
+  firebaseStatus?: {
+    projectId: string;
+    firestoreReachable: boolean;
+    firestoreCode: string | null;
+    firestoreMessage?: string | null;
+    hasServerServiceAccount?: boolean;
+  };
+  onTestFirebase?: () => Promise<void>;
+  onSyncFirestoreDefaults?: () => Promise<void>;
+  syncingFirestore?: boolean;
 }) {
   const [draft, setDraft] = useState<Partial<SiteSettings>>({});
   const [saving, setSaving] = useState(false);
@@ -2200,7 +3377,7 @@ export function AdminWebsiteSettingsPanel({
             <span>Website &amp; Storefront Settings</span>
           </h2>
           <p className="text-xs text-[#5D554B]">
-            Configure live business contact details, WhatsApp desk, top announcement bar, and hero messaging.
+            Configure live business contact details, WhatsApp number, top announcement bar, and hero messaging.
           </p>
         </div>
         <button
@@ -2213,10 +3390,10 @@ export function AdminWebsiteSettingsPanel({
         </button>
       </div>
 
-      {/* Brand & Contact Desk */}
+      {/* Brand & Contact Channels */}
       <div className="rounded-xl border border-[#D2C0A4] bg-white p-5 space-y-4">
         <h3 className="font-display text-lg font-semibold text-[#141210] border-b border-[#E5DAC8] pb-2">
-          Brand Identity &amp; Concierge Contact
+          Brand Identity &amp; Support Contact
         </h3>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div>
@@ -2464,6 +3641,67 @@ export function AdminWebsiteSettingsPanel({
           </div>
         </div>
       </div>
+
+      {/* Cloud Sync & Backup Verification */}
+      {firebaseStatus && (
+        <div className="rounded-xl border border-[#D2C0A4] bg-white p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DAC8] pb-3">
+            <div>
+              <h3 className="font-display text-lg font-semibold text-[#141210] flex items-center gap-2">
+                <Database className="h-4 w-4 text-[#B8531E]" aria-hidden="true" />
+                <span>Cloud Sync Status</span>
+              </h3>
+              <p className="text-xs text-[#5D554B]">
+                Check live cloud data connectivity and safely sync missing default records without overwriting existing entries.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onTestFirebase && (
+                <button
+                  type="button"
+                  onClick={() => void onTestFirebase()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Check Connection</span>
+                </button>
+              )}
+              {onSyncFirestoreDefaults && (
+                <button
+                  type="button"
+                  disabled={syncingFirestore}
+                  onClick={() => void onSyncFirestoreDefaults()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer disabled:opacity-60"
+                >
+                  <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {syncingFirestore ? 'Syncing Records…' : 'Sync Default Records'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+            <div className="rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] p-3">
+              <p className="font-semibold text-[#5D554B]">Cloud Database</p>
+              <p
+                className={`mt-1 font-semibold ${
+                  firebaseStatus.firestoreReachable ? 'text-[#116B3C]' : 'text-[#92400E]'
+                }`}
+              >
+                {firebaseStatus.firestoreReachable
+                  ? 'Connected'
+                  : 'Standby (Local storage active)'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] p-3">
+              <p className="font-semibold text-[#5D554B]">Session Verification</p>
+              <p className="mt-1 font-semibold text-[#116B3C]">Active</p>
+            </div>
+          </div>
+        </div>
+      )}
     </form>
   );
 }
@@ -3093,3 +4331,388 @@ export function AdminReviewsModerationPanel({
     </div>
   );
 }
+
+export function AdminGalleryPanel({
+  items,
+  onSaveItem,
+  onDeleteItem,
+}: {
+  items: ManagedGalleryAsset[];
+  onSaveItem: (item: {
+    id?: string;
+    src: string;
+    alt: string;
+    caption: string;
+    category: ManagedGalleryAsset['category'];
+    sortOrder: number;
+    isPublished: boolean;
+  }) => Promise<void>;
+  onDeleteItem: (id: string) => Promise<void>;
+}) {
+  const [src, setSrc] = useState('');
+  const [caption, setCaption] = useState('');
+  const [alt, setAlt] = useState('');
+  const [category, setCategory] = useState<ManagedGalleryAsset['category']>('landscapes');
+  const [sortOrder, setSortOrder] = useState('10');
+  const [isPublished, setIsPublished] = useState(true);
+  const [editingId, setEditingId] = useState<string | undefined>(undefined);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const resetForm = () => {
+    setEditingId(undefined);
+    setSrc('');
+    setCaption('');
+    setAlt('');
+    setCategory('landscapes');
+    setSortOrder('10');
+    setIsPublished(true);
+    setError('');
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!src.trim()) {
+      setError('Enter a valid hosted image URL or site asset path.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSaveItem({
+        id: editingId,
+        src: src.trim(),
+        alt: alt.trim() || caption.trim() || 'Dubai Desert Safari Gallery',
+        caption: caption.trim() || alt.trim() || 'Lahbab Red Dunes',
+        category,
+        sortOrder: Number(sortOrder) || 100,
+        isPublished,
+      });
+      resetForm();
+    } catch (err) {
+      setError((err as Error).message || 'Could not save gallery item.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <form onSubmit={handleSubmit} className="rounded-xl border border-[#D2C0A4] bg-white p-5 space-y-4 text-xs">
+        <div className="flex items-center justify-between border-b border-[#E5DAC8] pb-3">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-[#141210] flex items-center gap-2">
+              <Image className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
+              <span>{editingId ? 'Edit Gallery Photo' : 'Add Gallery Photography'}</span>
+            </h2>
+            <p className="text-xs text-[#5D554B]">
+              Attach hosted image URLs or website asset paths synced to the public gallery.
+            </p>
+          </div>
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="rounded-lg border border-[#D2C0A4] px-3 py-1.5 font-semibold text-[#141210] cursor-pointer"
+            >
+              Cancel Edit
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="sm:col-span-2">
+            <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+              Hosted Image URL or Asset Path *
+            </label>
+            <div className="mt-1">
+              <input
+                type="text"
+                value={src}
+                onChange={(e) => setSrc(e.target.value)}
+                placeholder="https://... or /assets/..."
+                className="w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs text-[#141210]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <CustomSelect
+              label="Category"
+              value={category}
+              onChange={(v) => setCategory(v as ManagedGalleryAsset['category'])}
+              options={[
+                { value: 'landscapes', label: 'Red Dune Landscapes' },
+                { value: 'vehicles', label: '4x4s, Buggies & Quads' },
+                { value: 'camp', label: 'Desert Camp & BBQ' },
+                { value: 'experiences', label: 'Camel & Sunset Experiences' },
+              ]}
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+              Caption
+            </label>
+            <input
+              type="text"
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              placeholder="Golden Hour in Lahbab Red Dunes"
+              className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs text-[#141210]"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+              Accessibility Alt Text
+            </label>
+            <input
+              type="text"
+              value={alt}
+              onChange={(e) => setAlt(e.target.value)}
+              placeholder="4x4 Land Cruiser crossing red sand dune crest at sunset"
+              className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs text-[#141210]"
+            />
+          </div>
+
+          <div className="flex items-end gap-3">
+            <div className="w-24">
+              <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
+                Order
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs tabular-nums"
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 pb-2 font-semibold text-[#141210] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isPublished}
+                onChange={(e) => setIsPublished(e.target.checked)}
+                className="h-4 w-4 accent-[#B8531E]"
+              />
+              <span>Published</span>
+            </label>
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
+            {error}
+          </p>
+        )}
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#B8531E] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#943F13] cursor-pointer disabled:opacity-60"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{saving ? 'Saving…' : editingId ? 'Update Photo' : 'Add to Gallery'}</span>
+          </button>
+        </div>
+      </form>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {items.map((item) => (
+          <div
+            key={item.id}
+            className="rounded-xl border border-[#D2C0A4] bg-white overflow-hidden shadow-xs flex flex-col"
+          >
+            <div className="aspect-[16/10] bg-[#141210]/10 overflow-hidden">
+              <img
+                src={item.src}
+                alt={item.alt}
+                loading="lazy"
+                className="h-full w-full object-cover"
+              />
+            </div>
+            <div className="p-4 flex-1 flex flex-col justify-between gap-3 text-xs">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="rounded border border-[#D2C0A4] bg-[#FAF7F2] px-2 py-0.5 text-[10px] font-semibold uppercase text-[#5D554B]">
+                    {item.category}
+                  </span>
+                  <span
+                    className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                      item.isPublished !== false
+                        ? 'border-[#116B3C]/30 bg-[#116B3C]/10 text-[#116B3C]'
+                        : 'border-[#B91C1C]/30 bg-[#FEF2F2] text-[#991B1B]'
+                    }`}
+                  >
+                    {item.isPublished !== false ? 'Published' : 'Hidden'}
+                  </span>
+                </div>
+                <p className="mt-2 font-semibold text-[#141210]">{item.caption || item.title}</p>
+                <p className="mt-0.5 text-[11px] text-[#5D554B] line-clamp-2">{item.alt}</p>
+              </div>
+              <div className="flex items-center justify-between border-t border-[#E5DAC8] pt-2.5">
+                <span className="text-[11px] text-[#5D554B] tabular-nums">
+                  Order #{item.sortOrder ?? 100}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(item.id);
+                      setSrc(item.src);
+                      setCaption(item.caption);
+                      setAlt(item.alt);
+                      setCategory(item.category);
+                      setSortOrder(String(item.sortOrder ?? 100));
+                      setIsPublished(item.isPublished !== false);
+                    }}
+                    className="rounded border border-[#D2C0A4] px-2.5 py-1 text-[11px] font-semibold text-[#141210] hover:bg-[#FAF7F2] cursor-pointer"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteItem(item.id)}
+                    className="rounded border border-[#B91C1C]/30 bg-[#FEF2F2] px-2.5 py-1 text-[11px] font-semibold text-[#991B1B] hover:bg-[#FEE2E2] cursor-pointer"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function AdminActivityLogsPanel({ logs }: { logs: AdminActivityLog[] }) {
+  const [search, setSearch] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return logs;
+    return logs.filter(
+      (l) =>
+        l.actorEmail.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q) ||
+        l.targetCollection.toLowerCase().includes(q) ||
+        l.summary.toLowerCase().includes(q)
+    );
+  }, [logs, search]);
+
+  const headers = ['Timestamp', 'Actor', 'Action', 'Collection', 'Target ID', 'Summary'];
+  const rows = () =>
+    filtered.map((l) => [
+      l.createdAt,
+      l.actorEmail,
+      l.action,
+      l.targetCollection,
+      l.targetId || '',
+      l.summary,
+    ]);
+
+  return (
+    <div className="rounded-xl border border-[#D2C0A4] bg-white shadow-xs overflow-hidden">
+      <div className="flex flex-col gap-3 border-b border-[#E5DAC8] p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="font-display text-xl font-semibold text-[#141210] flex items-center gap-2">
+            <Activity className="h-5 w-5 text-[#B8531E]" aria-hidden="true" />
+            <span>Admin Activity Audit Logs</span>
+          </h2>
+          <p className="text-xs text-[#5D554B] tabular-nums">
+            {logs.length} immutable administrative actions logged
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-64">
+            <Search
+              className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5D554B]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter actor, action, collection..."
+              className="w-full rounded-xl border border-[#D2C0A4] bg-[#FAF7F2] ps-8 pe-3 py-1.5 text-xs text-[#141210] min-h-[38px]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              downloadCsvFile(
+                `dubai-safari-activity-logs-${new Date().toISOString().slice(0, 10)}.csv`,
+                headers,
+                rows()
+              )
+            }
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs font-semibold text-[#141210] cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadExcelFile(
+                `dubai-safari-activity-logs-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                'Activity Logs',
+                headers,
+                rows()
+              )
+            }
+            className="inline-flex items-center gap-1 rounded-lg bg-[#116B3C] px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Excel</span>
+          </button>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="p-10 text-center text-xs text-[#5D554B]">
+          No administrative activity recorded yet. Changes to bookings, packages, gallery, settings, and reviews appear here.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead className="border-b border-[#E5DAC8] bg-[#FAF7F2] text-[11px] font-semibold uppercase tracking-wider text-[#5D554B]">
+              <tr>
+                <th className="px-4 py-3">Time (Dubai)</th>
+                <th className="px-4 py-3">Admin</th>
+                <th className="px-4 py-3">Action</th>
+                <th className="px-4 py-3">Collection</th>
+                <th className="px-4 py-3">Summary</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5DAC8]">
+              {filtered.map((log) => (
+                <tr key={log.id} className="hover:bg-[#FAF7F2]/60">
+                  <td className="px-4 py-3 whitespace-nowrap text-[#5D554B]">
+                    {formatDubaiDateTimeLabel(log.createdAt)}
+                  </td>
+                  <td className="px-4 py-3 font-medium text-[#141210]">{log.actorEmail}</td>
+                  <td className="px-4 py-3">
+                    <span className="rounded border border-[#D2C0A4] bg-[#FAF7F2] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#141210]">
+                      {log.action}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[11px] text-[#5D554B]">
+                    {log.targetCollection}
+                  </td>
+                  <td className="px-4 py-3 text-[#221E1A]">{log.summary}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+

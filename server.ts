@@ -104,6 +104,7 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -115,13 +116,7 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '6mb' }));
-  app.use(
-    '/uploads',
-    express.static(path.resolve(__dirname, 'public/uploads'), {
-      maxAge: '7d',
-    })
-  );
+  app.use(express.json({ limit: '1mb' }));
   registerOfferApiRoutes(app);
 
   app.get('/robots.txt', (_req, res) => {
@@ -129,7 +124,11 @@ async function startServer() {
     if (fs.existsSync(robotsPath)) {
       res.type('text/plain').sendFile(robotsPath);
     } else {
-      res.type('text/plain').send(`User-agent: *\nAllow: /\n\nSitemap: ${CONTACT_CONFIG.websiteUrl}/sitemap.xml\n`);
+      res
+        .type('text/plain')
+        .send(
+          `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin/\nDisallow: /api/admin/\n\nSitemap: ${CONTACT_CONFIG.websiteUrl}/sitemap.xml\n`
+        );
     }
   });
 
@@ -200,12 +199,18 @@ async function startServer() {
         let template = fs.readFileSync(templatePath, 'utf-8');
         template = await vite.transformIndexHtml(url, template);
         const { html: finalHtml, isNotFound } = injectRouteSeo(template, url);
-        if (isNotFound || url.startsWith('/admin')) {
+        const isAdminUrl = url === '/admin' || url.startsWith('/admin/');
+        if (isNotFound || isAdminUrl) {
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         }
         res
           .status(isNotFound ? 404 : 200)
-          .set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate' })
+          .set({
+            'Content-Type': 'text/html',
+            'Cache-Control': isAdminUrl
+              ? 'no-store, no-cache, must-revalidate, private'
+              : 'no-cache, no-store, must-revalidate',
+          })
           .end(finalHtml);
       } catch (e) {
         vite.ssrFixStacktrace(e as Error);
@@ -237,12 +242,18 @@ async function startServer() {
         return res.redirect(301, redirectTarget);
       }
       const { html: finalHtml, isNotFound } = injectRouteSeo(cachedProdIndexHtml, url);
-      if (isNotFound || url.startsWith('/admin')) {
+      const isAdminUrl = url === '/admin' || url.startsWith('/admin/');
+      if (isNotFound || isAdminUrl) {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       }
       res
         .status(isNotFound ? 404 : 200)
-        .set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate' })
+        .set({
+          'Content-Type': 'text/html',
+          'Cache-Control': isAdminUrl
+            ? 'no-store, no-cache, must-revalidate, private'
+            : 'no-cache, no-store, must-revalidate',
+        })
         .end(finalHtml);
     });
   }

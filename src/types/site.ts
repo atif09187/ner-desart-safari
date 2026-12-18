@@ -18,6 +18,7 @@ export interface SiteSettings extends ContactConfig {
   childMaxAge: number;
   childDiscountPercentage: number;
   googleReviewUrl: string;
+  supportOnline?: boolean;
 }
 
 export type CustomerReviewSource = 'company' | 'google';
@@ -63,6 +64,8 @@ export interface ManagedSafariPackage extends SafariPackage {
 export interface ManagedGalleryAsset extends MediaAsset {
   sortOrder: number;
   isPublished: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ManagedOffer extends SpecialOffer {
@@ -86,20 +89,32 @@ export interface PageSeoOverride {
   ogImage?: string;
 }
 
+export type SupportMessageDeliveryStatus = 'sent' | 'delivered' | 'seen';
+
 export interface SupportMessage {
   id: string;
   conversationId: string;
   sender: 'customer' | 'agent';
   text: string;
   timestamp: string;
+  status?: SupportMessageDeliveryStatus;
+  deliveredAt?: string;
+  seenAt?: string;
+  isAutoAck?: boolean;
 }
 
 export interface SupportConversation {
   id: string;
+  ownerUid?: string;
   customerName: string;
   customerEmail: string;
   customerWhatsapp?: string;
   topic?: string;
+  status?: 'open' | 'pending' | 'resolved';
+  ackSent?: boolean;
+  unreadCount?: number;
+  customerTypingAt?: string | null;
+  agentTypingAt?: string | null;
   updatedAt: string;
   messages: SupportMessage[];
 }

@@ -2,7 +2,7 @@
 
 All **16 automated pricing scenarios** were executed directly against `src/config/package-data.ts` and `src/utils/pricing-engine.ts` via `npx tsx` with Node strict assertions (`node:assert/strict`) — **16/16 Passed**.
 
-The identical business logic is implemented in SQL inside `supabase/migrations/004_child_pricing_and_security.sql` (`calculate_booking_quote` & `submit_booking_secure`).
+The identical business logic is enforced server-side in Firebase Cloud Functions (`functions/index.ts` → `validateAndCreateBooking`) and `src/server/offers-service.ts`.
 
 ---
 

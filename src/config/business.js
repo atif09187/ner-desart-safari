@@ -34,8 +34,8 @@ export const BUSINESS_CONFIG = {
   phoneDisplay: '+971 56 339 7010',
   businessEmail: 'reservations@dubaidesertsafaritours.com',
 
-  // Business desk & location details
-  bookingContactName: 'Reservations Desk',
+  // Business contact & location details
+  bookingContactName: 'Reservations Team',
   businessAddress: 'Lahbab Red Dunes & Dubai Desert Conservation Corridor, Dubai, UAE',
   locationLabel: 'Lahbab Red Dunes & Dubai Desert Conservation Corridor, Dubai, UAE',
   operatingHours: 'Daily, 06:00 – 23:00 GST',

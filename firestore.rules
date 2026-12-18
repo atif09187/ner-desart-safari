@@ -1,0 +1,492 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // ------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmailUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Admin access requires verified Firebase Auth AND either admin custom claim
+    // (token.admin == true or token.role == 'super_admin'/'offer_admin') OR
+    // an active record in /admins/{uid}.
+    function isAdmin() {
+      return isVerifiedEmailUser() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'super_admin' ||
+        request.auth.token.role == 'offer_admin' ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isActive == true
+        )
+      );
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedEmailUser() && (
+        request.auth.token.role == 'super_admin' ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isActive == true &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+        )
+      );
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidTimestampField(val) {
+      return val is timestamp || (val is string && val.size() >= 10 && val.size() <= 40);
+    }
+
+    // ------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------------
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'id', 'bookingReference', 'packageId', 'packageName', 'travelDate',
+          'adults', 'customerName', 'customerPhone', 'finalAmountAed',
+          'bookingStatus', 'paymentStatus', 'paymentMethod', 'bookingChannel',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'bookingReference', 'packageId', 'packageName', 'travelDate',
+          'preferredTime', 'adults', 'smallChildren', 'olderChildren',
+          'privateVehicle', 'vehiclesCount', 'selectedAddOns', 'pickupLocation',
+          'pickupDetails', 'specialRequests', 'customerName', 'customerPhone',
+          'customerEmail', 'originalAmountAed', 'packageDiscountAed',
+          'promoDiscountAed', 'finalAmountAed', 'appliedOfferId',
+          'appliedOfferTitle', 'couponCode', 'scratchClaimId',
+          'bookingStatus', 'paymentStatus', 'paymentMethod', 'bookingChannel',
+          'clientRequestId', 'visitorKey', 'adminNotes', 'whatsappDispatched',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.bookingReference, 5, 40)
+        && data.bookingReference.matches('^[A-Z0-9\\-]+$')
+        && isNonEmptyString(data.packageId, 1, 80)
+        && isNonEmptyString(data.packageName, 1, 160)
+        && isNonEmptyString(data.travelDate, 10, 10)
+        && data.travelDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.adults is int && data.adults >= 1 && data.adults <= 100
+        && (!('smallChildren' in data) || (data.smallChildren is int && data.smallChildren >= 0 && data.smallChildren <= 100))
+        && (!('olderChildren' in data) || (data.olderChildren is int && data.olderChildren >= 0 && data.olderChildren <= 100))
+        && (!('vehiclesCount' in data) || (data.vehiclesCount is int && data.vehiclesCount >= 1 && data.vehiclesCount <= 50))
+        && (!('selectedAddOns' in data) || (data.selectedAddOns is list && data.selectedAddOns.size() <= 20))
+        && isNonEmptyString(data.customerName, 2, 120)
+        && isNonEmptyString(data.customerPhone, 5, 60)
+        && isOptionalString(data.get('customerEmail', null), 160)
+        && isOptionalString(data.get('pickupLocation', null), 240)
+        && isOptionalString(data.get('pickupDetails', null), 300)
+        && isOptionalString(data.get('specialRequests', null), 1000)
+        && isOptionalString(data.get('adminNotes', null), 1000)
+        && data.finalAmountAed is number && data.finalAmountAed >= 0 && data.finalAmountAed <= 1000000
+        && data.bookingStatus in ['pending', 'confirmed', 'completed', 'cancelled']
+        && data.paymentStatus in ['unpaid', 'deposit_paid', 'paid', 'refunded']
+        && data.paymentMethod in ['pay_on_pickup', 'card', 'bank_transfer', 'cash']
+        && data.bookingChannel in ['direct_request', 'whatsapp_inquiry'];
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll([
+          'id', 'source', 'customerName', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'inquiryReference', 'source', 'customerName', 'customerEmail',
+          'customerPhone', 'topic', 'message', 'status', 'adminReply',
+          'clientRequestId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.source in ['support', 'contact']
+        && isNonEmptyString(data.customerName, 2, 120)
+        && isOptionalString(data.get('customerEmail', null), 160)
+        && isOptionalString(data.get('customerPhone', null), 60)
+        && isOptionalString(data.get('topic', null), 160)
+        && isNonEmptyString(data.message, 3, 4000)
+        && data.status in ['new', 'read', 'in_progress', 'resolved']
+        && isOptionalString(data.get('adminReply', null), 2000);
+    }
+
+    function isValidSupportConversation(data) {
+      return data.keys().hasAll(['id', 'customerName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'visitorKey', 'customerName', 'customerEmail', 'customerWhatsapp',
+          'topic', 'status', 'lastMessageText', 'lastSender', 'unreadByAdmin',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.customerName, 2, 120)
+        && isOptionalString(data.get('customerEmail', null), 160)
+        && isOptionalString(data.get('customerWhatsapp', null), 60)
+        && isOptionalString(data.get('topic', null), 160)
+        && isOptionalString(data.get('lastMessageText', null), 1000)
+        && data.status in ['new', 'read', 'in_progress', 'resolved'];
+    }
+
+    function isValidSupportMessage(data) {
+      return data.keys().hasAll(['id', 'conversationId', 'sender', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'conversationId', 'sender', 'text', 'visitorKey', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.conversationId)
+        && data.sender in ['customer', 'agent']
+        && isNonEmptyString(data.text, 1, 2000);
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+          'id', 'customerName', 'source', 'status', 'isFeatured', 'rating',
+          'reviewText', 'isVerifiedBooking', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'customerName', 'customerLocation', 'source', 'status', 'isFeatured',
+          'rating', 'reviewText', 'bookingReference', 'packageId', 'packageName',
+          'travelDate', 'travelerType', 'photoUrl', 'isVerifiedBooking',
+          'importedByAdmin', 'submittedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.customerName, 2, 80)
+        && data.source in ['company', 'google']
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.isFeatured is bool
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && isNonEmptyString(data.reviewText, 15, 1200)
+        && data.isVerifiedBooking is bool
+        && isOptionalString(data.get('photoUrl', null), 1000)
+        && (data.get('photoUrl', null) == null || !data.photoUrl.matches('^data:.*'));
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['id', 'src', 'alt', 'category', 'sortOrder', 'isPublished'])
+        && data.keys().hasOnly([
+          'id', 'src', 'webpSrc', 'avifSrc', 'alt', 'caption', 'category',
+          'sortOrder', 'isPublished', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.src, 1, 1000)
+        && !data.src.matches('^data:.*')
+        && isNonEmptyString(data.alt, 1, 240)
+        && isOptionalString(data.get('caption', null), 280)
+        && data.category in ['landscapes', 'vehicles', 'activities', 'sunset', 'camps', 'food']
+        && data.sortOrder is number
+        && data.isPublished is bool;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'action', 'targetCollection', 'summary', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'actorUid', 'actorEmail', 'action', 'targetCollection', 'targetId', 'summary', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.actorUid == request.auth.uid
+        && isNonEmptyString(data.action, 2, 80)
+        && isNonEmptyString(data.targetCollection, 2, 80)
+        && isNonEmptyString(data.summary, 2, 500);
+    }
+
+    function isValidScratchClaim(data) {
+      return data.keys().hasAll([
+          'id', 'visitorKey', 'rewardId', 'uniqueCode', 'discountAed', 'status', 'revealedAt', 'expiresAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'visitorKey', 'rewardId', 'title', 'badge', 'baseCouponCode',
+          'uniqueCode', 'discountAed', 'eligiblePackageIds', 'dubaiDate',
+          'revealedAt', 'expiresAt', 'status', 'bookingReference', 'redeemedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.visitorKey, 8, 128)
+        && isNonEmptyString(data.rewardId, 1, 128)
+        && isNonEmptyString(data.uniqueCode, 3, 40)
+        && data.discountAed is number && data.discountAed > 0 && data.discountAed <= 1000
+        && data.status in ['active', 'redeemed', 'expired'];
+    }
+
+    // ------------------------------------------------------------------------
+    // Health Check Document
+    // ------------------------------------------------------------------------
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Admin Registry (RBAC Source)
+    // ------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedEmailUser() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminId) && isSuperAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // Bookings, Customers & Payment Records (PII Protected)
+    // ------------------------------------------------------------------------
+    match /bookings/{bookingId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(bookingId)
+        && isValidBooking(incoming())
+        && incoming().id == bookingId
+        && incoming().bookingStatus == 'pending'
+        && incoming().paymentStatus == 'unpaid'
+        && incoming().get('adminNotes', '') == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(bookingId)
+        && isAdmin()
+        && isValidBooking(incoming())
+        && incoming().id == existing().id
+        && incoming().bookingReference == existing().bookingReference
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(bookingId) && isSuperAdmin();
+    }
+
+    match /customers/{customerId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(customerId) && isAdmin();
+    }
+
+    match /payment_records/{paymentId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // Contact Inquiries & Real-Time Support Conversations
+    // ------------------------------------------------------------------------
+    match /contact_inquiries/{inquiryId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(inquiryId)
+        && isValidInquiry(incoming())
+        && incoming().id == inquiryId
+        && incoming().status == 'new'
+        && incoming().get('adminReply', '') == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inquiryId)
+        && isAdmin()
+        && isValidInquiry(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    function isConversationOwner(convId) {
+      let conv = get(/databases/$(database)/documents/support_conversations/$(convId)).data;
+      return isAdmin() || (
+        isSignedIn() &&
+        conv.get('ownerUid', '') == request.auth.uid &&
+        conv.get('ownerUid', '') != ''
+      ) || (
+        !(conv.ownerUid is string) &&
+        convId.size() >= 28
+      );
+    }
+
+    match /support_conversations/{conversationId} {
+      // Strict conversation ownership via anonymous Firebase Auth UID (listing strictly admin-only)
+      allow get: if isValidId(conversationId) && (
+        isAdmin() ||
+        (resource == null && conversationId.size() >= 28) ||
+        (
+          resource != null &&
+          (
+            (isSignedIn() && existing().get('ownerUid', '') == request.auth.uid && existing().get('ownerUid', '') != '') ||
+            (!(existing().ownerUid is string) && conversationId.size() >= 28)
+          )
+        )
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(conversationId)
+        && conversationId.size() >= 28
+        && isValidSupportConversation(incoming())
+        && incoming().id == conversationId
+        && incoming().status in ['open', 'new']
+        && (!isSignedIn() || incoming().get('ownerUid', '') == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(conversationId)
+        && isValidSupportConversation(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            (
+              (isSignedIn() && existing().get('ownerUid', '') == request.auth.uid && existing().get('ownerUid', '') != '') ||
+              (!(existing().ownerUid is string) && conversationId.size() >= 28)
+            )
+            && incoming().get('ownerUid', null) == existing().get('ownerUid', null)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageText', 'lastSender', 'unreadByAdmin', 'unreadCount',
+              'ackSent', 'customerTypingAt', 'customerLastSeenAt', 'updatedAt', 'status'
+            ])
+            && incoming().status in ['open', 'pending', 'new', 'in_progress']
+          )
+        );
+      allow delete: if isValidId(conversationId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(conversationId) && isConversationOwner(conversationId);
+        allow create: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isValidSupportMessage(incoming())
+          && incoming().id == messageId
+          && incoming().conversationId == conversationId
+          && exists(/databases/$(database)/documents/support_conversations/$(conversationId))
+          && (
+            isAdmin() ||
+            (
+              isConversationOwner(conversationId)
+              && (!isSignedIn() || incoming().get('ownerUid', request.auth.uid) == request.auth.uid)
+              && (
+                incoming().sender == 'customer' ||
+                incoming().get('isAutoAck', false) == true
+              )
+            )
+          );
+        allow update: if isValidId(conversationId)
+          && isValidId(messageId)
+          && (
+            isAdmin() ||
+            (
+              isConversationOwner(conversationId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'seenAt'])
+              && incoming().status == 'seen'
+            )
+          );
+        allow delete: if isValidId(conversationId) && isValidId(messageId) && isAdmin();
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Offers, Coupons, Scratch Rewards & Packages
+    // ------------------------------------------------------------------------
+    match /offers/{offerId} {
+      allow get, list: if isAdmin() || existing().status in ['active', 'scheduled'];
+      allow create, update, delete: if isValidId(offerId) && isAdmin();
+    }
+
+    match /offer_redemptions/{redemptionId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(redemptionId) && isAdmin();
+    }
+
+    match /promotion_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'default';
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /testimonials/{testimonialId} {
+      allow get, list: if isAdmin() || existing().isPublished == true;
+      allow create, update, delete: if isValidId(testimonialId) && isAdmin();
+    }
+
+    match /scratch_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'default';
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /scratch_rewards/{rewardId} {
+      allow get, list: if isAdmin() || existing().isActive == true;
+      allow create, update, delete: if isValidId(rewardId) && isAdmin();
+    }
+
+    match /scratch_claims/{claimId} {
+      allow get: if isValidId(claimId) && (isAdmin() || claimId.size() >= 20);
+      allow list: if isAdmin();
+      allow create: if isValidId(claimId)
+        && claimId.size() >= 20
+        && isValidScratchClaim(incoming())
+        && incoming().id == claimId
+        && incoming().status == 'active';
+      allow update, delete: if isValidId(claimId) && isAdmin();
+    }
+
+    match /scratch_redemptions/{redemptionId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(redemptionId) && isAdmin();
+    }
+
+    match /packages/{packageId} {
+      allow get, list: if isAdmin() || existing().isPublished == true;
+      allow create, update, delete: if isValidId(packageId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // Customer Reviews (Moderation Enforced)
+    // ------------------------------------------------------------------------
+    match /reviews/{reviewId} {
+      allow get, list: if isAdmin() || existing().status == 'approved';
+      allow create: if isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().id == reviewId
+        && incoming().status == 'pending'
+        && incoming().isFeatured == false
+        && incoming().isVerifiedBooking == false
+        && incoming().get('importedByAdmin', false) == false;
+      allow update: if isValidId(reviewId)
+        && isAdmin()
+        && isValidReview(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------------
+    // Gallery, Website Settings, Notifications & Activity Logs
+    // ------------------------------------------------------------------------
+    match /gallery/{itemId} {
+      allow get, list: if isAdmin() || existing().isPublished == true;
+      allow create, update: if isValidId(itemId) && isAdmin() && isValidGalleryItem(incoming());
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /site_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'default';
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /admin_activity_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidActivityLog(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

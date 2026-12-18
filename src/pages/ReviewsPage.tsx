@@ -1,6 +1,6 @@
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, ImagePlus, ShieldCheck, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import { getLocalizedPackage } from '../i18n/package-translations';
@@ -39,8 +39,6 @@ export function ReviewsPage() {
   const [travelerType, setTravelerType] = useState('');
   const [bookingReference, setBookingReference] = useState('');
   const [reviewText, setReviewText] = useState('');
-  const [photoFile, setPhotoFile] = useState<File | null>(null);
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [honeypot, setHoneypot] = useState('');
   const formMountedAtRef = useRef<number>(Date.now());
   const requestIdRef = useRef<string>(generateRequestId());
@@ -60,14 +58,6 @@ export function ReviewsPage() {
   useEffect(() => {
     setVisibleCount(REVIEWS_PER_PAGE);
   }, [sourceFilter, starFilter, sortBy]);
-
-  useEffect(() => {
-    return () => {
-      if (photoPreviewUrl) {
-        URL.revokeObjectURL(photoPreviewUrl);
-      }
-    };
-  }, [photoPreviewUrl]);
 
   const activeSourceStats = useMemo(() => {
     if (sourceFilter === 'all') return reviewStats;
@@ -107,29 +97,6 @@ export function ReviewsPage() {
     [paginatedReviews]
   );
 
-  const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
-    setSubmitError('');
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setSubmitError(t.reviews.errorFileType);
-      return;
-    }
-    if (file.size > 3 * 1024 * 1024) {
-      setSubmitError(t.reviews.errorFileSize);
-      return;
-    }
-    if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
-    setPhotoFile(file);
-    setPhotoPreviewUrl(URL.createObjectURL(file));
-  };
-
-  const clearPhoto = () => {
-    if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
-    setPhotoFile(null);
-    setPhotoPreviewUrl(null);
-  };
-
   const handleSubmitReview = async (e: FormEvent) => {
     e.preventDefault();
     if (submitting) return;
@@ -154,7 +121,6 @@ export function ReviewsPage() {
         packageName: chosenPackage?.name || undefined,
         travelDate: travelDate.trim() || undefined,
         travelerType: travelerType.trim() || undefined,
-        photoFile,
         honeypot,
         formLoadedAt: formMountedAtRef.current,
         clientRequestId: requestIdRef.current,
@@ -176,7 +142,6 @@ export function ReviewsPage() {
       setTravelerType('');
       setBookingReference('');
       setReviewText('');
-      clearPhoto();
     } finally {
       setSubmitting(false);
     }
@@ -625,46 +590,6 @@ export function ReviewsPage() {
                       placeholder={t.reviews.formReviewPlaceholder}
                       className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
                     />
-                  </div>
-
-                  {/* Optional Guest Photo Upload */}
-                  <div>
-                    <span className="block text-xs font-semibold text-[#5D554B]">
-                      {t.reviews.formPhotoLabel}
-                    </span>
-                    <div className="mt-2 flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-2 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-4 py-2.5 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[42px]">
-                        <ImagePlus className="h-4 w-4 text-[#B8531E]" aria-hidden="true" />
-                        <span>{t.reviews.formPhotoHint}</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          onChange={handlePhotoChange}
-                          className="hidden"
-                        />
-                      </label>
-
-                      {photoPreviewUrl && (
-                        <div className="flex items-center gap-2 rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] p-1.5">
-                          <img
-                            src={photoPreviewUrl}
-                            alt={t.common.photo}
-                            className="h-10 w-14 rounded object-cover"
-                          />
-                          <span className="max-w-[140px] truncate text-xs text-[#5D554B]">
-                            {photoFile?.name}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={clearPhoto}
-                            aria-label={t.common.close}
-                            className="rounded p-1 text-[#5D554B] hover:text-[#B91C1C] cursor-pointer"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
                   </div>
 
                   {submitError && (

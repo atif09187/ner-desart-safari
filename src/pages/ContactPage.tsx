@@ -6,6 +6,7 @@ import { useSiteData } from '../context/SiteDataContext';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
 import { useScrollReveal } from '../utils/scroll-reveal';
 import { SupportInquiryRecord } from '../types/offers';
+import { syncContactInquiryToFirestore } from '../services/firebase-service';
 
 function generateClientRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -105,6 +106,7 @@ export function ContactPage() {
       }
 
       setSubmittedInquiry(data.inquiry);
+      void syncContactInquiryToFirestore(data.inquiry);
     } catch {
       setError('Network error while submitting your inquiry. Please try again.');
     } finally {

@@ -1,6 +1,6 @@
 # Dubai Desert Safari Tours (`dubaidesertsafaritours.com`)
 
-Production-ready multi-page Dubai Desert Safari tourism website featuring an interactive Three.js 3D golden-hour desert dune and 4x4 safari SUV hero, multi-language support (English, Arabic RTL, Hindi), centralized package/pricing configuration, 7-step booking workflow, and Supabase-ready service architecture.
+Production-ready multi-page Dubai Desert Safari tourism website featuring an interactive Three.js 3D golden-hour desert dune and 4x4 safari SUV hero, multi-language support (English, Arabic RTL, Hindi), centralized package/pricing configuration, 7-step booking workflow, and Firebase backend architecture.
 
 ## Centralized Configuration Files
 
@@ -10,9 +10,9 @@ Production-ready multi-page Dubai Desert Safari tourism website featuring an int
 - `src/config/image-config.ts` — Central media registry and gallery categories.
 - `src/config/support-config.ts` — Modular support chat settings and session storage keys.
 
-## Supabase Integration Preparation
+## Firebase Integration
 
-`src/services/supabase-service.ts` provides a clean data abstraction ready for future Supabase client integration (`safari_packages`, `package_offers`, `bookings`, `customers`, `reviews`, `support_conversations`, `support_messages`, `gallery_assets`, `website_settings`). Never store Supabase service-role secrets in frontend code.
+`src/lib/firebase.ts` and `firebase-applet-config.json` configure Firebase Authentication and Cloud Firestore (with optional Cloud Functions in `functions/index.ts`). All website images, gallery photos, and logos are served directly from website hosting. Never store service account credentials or private keys in frontend code.
 
 ## Commands
 

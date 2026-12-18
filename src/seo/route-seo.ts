@@ -209,17 +209,17 @@ function getStaticRoutes(
       path: '/contact',
       title: 'Contact Dubai Desert Safari Tours – Reservations & WhatsApp',
       description:
-        'Contact our Dubai reservations desk via WhatsApp, phone, or email for private 4x4 charters, group desert safari rates, and custom hotel pickups.',
+        'Contact our Dubai reservations team via WhatsApp, phone, or email for private 4x4 charters, group desert safari rates, and custom hotel pickups.',
       ogImage: HERO_MEDIA.poster,
       breadcrumbName: 'Contact Us',
     },
     '/support': {
       path: '/support',
-      title: 'Reservations Support & Live Concierge – Dubai Desert Safari',
+      title: 'Live Support – Dubai Desert Safari Tours',
       description:
-        'Open a live reservations support inquiry with our Dubai desert safari coordinators for pickup scheduling, dietary requests, and instant WhatsApp help.',
+        'Start a live support chat with our Dubai desert safari team for pickup scheduling, dietary requests, and instant booking help.',
       ogImage: HERO_MEDIA.poster,
-      breadcrumbName: 'Reservations Support',
+      breadcrumbName: 'Support',
     },
     '/booking': {
       path: '/booking',
@@ -253,22 +253,6 @@ function getStaticRoutes(
       ogImage: HERO_MEDIA.poster,
       breadcrumbName: 'Cancellation Policy',
     },
-    '/admin': {
-      path: '/admin',
-      title: 'Offers Management Console – Dubai Desert Safari Tours',
-      description: 'Internal offers, coupon codes, and redemption management console.',
-      ogImage: HERO_MEDIA.poster,
-      robots: 'noindex, nofollow',
-      breadcrumbName: 'Admin',
-    },
-    '/admin/offers': {
-      path: '/admin/offers',
-      title: 'Offers Management Console – Dubai Desert Safari Tours',
-      description: 'Internal offers, coupon codes, and redemption management console.',
-      ogImage: HERO_MEDIA.poster,
-      robots: 'noindex, nofollow',
-      breadcrumbName: 'Admin Offers',
-    },
   };
 }
 
@@ -298,6 +282,18 @@ export function getRouteSeoMeta(pathname: string, options?: RouteSeoOptions): Ro
   const faqs = options?.faqs && options.faqs.length > 0 ? options.faqs : GENERAL_FAQS;
   const override = options?.seoOverrides?.find((o) => o.path === cleanPath);
   const orgAndLocalSchemas = buildOrganizationAndLocalBusinessSchema(mergedSettings);
+
+  if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
+    return {
+      path: cleanPath,
+      title: 'Admin Portal',
+      description: 'Restricted administration portal.',
+      ogImage: HERO_MEDIA.poster,
+      robots: 'noindex, nofollow',
+      breadcrumbName: 'Admin',
+      jsonLd: [],
+    };
+  }
 
   const staticRoutes = getStaticRoutes(siteUrl, faqs);
   const staticMatch = staticRoutes[cleanPath];

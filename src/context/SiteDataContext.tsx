@@ -29,7 +29,18 @@ import {
   ScratchSettings,
   VisitorOfferTimerRecord,
 } from '../types/offers';
-import { getSupabaseBrowserClient, isSupabaseBrowserConfigured } from '../lib/supabase';
+import {
+  FirebaseConnectionState,
+  getFirebaseAnalytics,
+  getFirebaseConnectionState,
+  isFirebaseConfigured,
+  testConnection,
+} from '../lib/firebase';
+import {
+  subscribePublicGallery,
+  subscribePublicPackages,
+  subscribePublicSiteSettings,
+} from '../services/firebase-service';
 import {
   getOrCreateClientVisitorKey,
   loadStoredScratchClaim,
@@ -61,6 +72,8 @@ interface SiteDataContextValue {
   reviewStats: ReviewStats;
   loading: boolean;
   realtimeConnected: boolean;
+  firebaseConnectionState: FirebaseConnectionState;
+  recheckFirebaseConnection: () => Promise<FirebaseConnectionState>;
   buildWhatsAppUrl: (customMessage?: string) => string;
   refreshSiteData: () => void;
   refreshPublicOffers: () => Promise<void>;
@@ -126,7 +139,7 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const visitorTimersRef = useRef<Record<string, VisitorOfferTimerRecord>>(visitorTimers);
   visitorTimersRef.current = visitorTimers;
 
-  const [allGallery] = useState<ManagedGalleryAsset[]>(DEFAULT_MANAGED_GALLERY);
+  const [allGallery, setAllGallery] = useState<ManagedGalleryAsset[]>(DEFAULT_MANAGED_GALLERY);
   const [faqs] = useState<ManagedFaq[]>(DEFAULT_MANAGED_FAQS);
   const [seoOverrides] = useState<PageSeoOverride[]>([]);
   const [reviews, setReviews] = useState<CustomerReview[]>([]);
@@ -135,6 +148,9 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [googleReviews, setGoogleReviews] = useState<CustomerReview[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
+  const [firebaseConnectionState, setFirebaseConnectionState] = useState<FirebaseConnectionState>(
+    () => getFirebaseConnectionState()
+  );
 
   const [scratchSettings, setScratchSettings] = useState<ScratchSettings>(DEFAULT_SCRATCH_SETTINGS);
   const [scratchClaim, setScratchClaim] = useState<ScratchClaim | null>(() => loadStoredScratchClaim());
@@ -211,35 +227,54 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
 
   const refreshSiteState = useCallback(async () => {
     try {
-      const resp = await fetch('/api/site/state', {
-        cache: 'no-store',
-        credentials: 'same-origin',
-      });
-      if (!resp.ok) return;
-      const data = (await resp.json()) as {
-        packageOverrides?: PackageOverrideRecord[];
-        siteSettings?: Partial<SiteSettings>;
-        promotionSettings?: PromotionSettings;
-      };
-      if (Array.isArray(data.packageOverrides)) {
-        setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, data.packageOverrides));
+      const [stateResp, galleryResp] = await Promise.all([
+        fetch('/api/site/state', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        }),
+        fetch('/api/gallery', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        }).catch(() => null),
+      ]);
+      if (stateResp.ok) {
+        const data = (await stateResp.json()) as {
+          packageOverrides?: PackageOverrideRecord[];
+          siteSettings?: Partial<SiteSettings>;
+          promotionSettings?: PromotionSettings;
+        };
+        if (Array.isArray(data.packageOverrides)) {
+          setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, data.packageOverrides));
+        }
+        if (data.siteSettings && typeof data.siteSettings === 'object') {
+          setSiteSettings((prev) => ({
+            ...prev,
+            ...data.siteSettings,
+          }));
+        }
+        if (data.promotionSettings && typeof data.promotionSettings === 'object') {
+          setPromotionSettings({
+            promoSectionEnabled: data.promotionSettings.promoSectionEnabled !== false,
+            featuredOfferId: data.promotionSettings.featuredOfferId ?? null,
+            updatedAt: data.promotionSettings.updatedAt,
+          });
+        }
       }
-      if (data.siteSettings && typeof data.siteSettings === 'object') {
-        setSiteSettings((prev) => ({
-          ...prev,
-          ...data.siteSettings,
-        }));
-      }
-      if (data.promotionSettings && typeof data.promotionSettings === 'object') {
-        setPromotionSettings({
-          promoSectionEnabled: data.promotionSettings.promoSectionEnabled !== false,
-          featuredOfferId: data.promotionSettings.featuredOfferId ?? null,
-          updatedAt: data.promotionSettings.updatedAt,
-        });
+      if (galleryResp && galleryResp.ok) {
+        const gData = (await galleryResp.json()) as { gallery?: ManagedGalleryAsset[] };
+        if (Array.isArray(gData.gallery) && gData.gallery.length > 0) {
+          setAllGallery(gData.gallery);
+        }
       }
     } catch {
       // Non-fatal fallback to defaults
     }
+  }, []);
+
+  const recheckFirebaseConnection = useCallback(async () => {
+    const next = await testConnection(true);
+    setFirebaseConnectionState(next);
+    return next;
   }, []);
 
   const refreshPublicReviews = useCallback(async () => {
@@ -286,55 +321,41 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     refreshSiteData();
   }, [refreshSiteData]);
 
-  // Real-time synchronization: Supabase Realtime when configured, else SSE fallback
+  // Real-time synchronization: Firebase Firestore + SSE fallback
   useEffect(() => {
     let cleanup: (() => void) | undefined;
+    let disposed = false;
+    const fbUnsubs: Array<() => void> = [];
 
-    if (isSupabaseBrowserConfigured) {
-      const sb = getSupabaseBrowserClient();
-      if (sb) {
-        const channel = sb
-          .channel('public-dynamic-offers-sync')
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'offers' }, () => {
-            void refreshPublicOffers();
+    if (isFirebaseConfigured) {
+      void getFirebaseAnalytics();
+      void testConnection().then((state) => {
+        if (disposed) return;
+        setFirebaseConnectionState(state);
+        if (!state.firestoreReachable) {
+          return;
+        }
+        fbUnsubs.push(
+          subscribePublicSiteSettings((settingsPatch) => {
+            setSiteSettings((prev) => ({ ...prev, ...settingsPatch }));
           })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'offer_eligibility_rules' }, () => {
-            void refreshPublicOffers();
+        );
+        fbUnsubs.push(
+          subscribePublicGallery((items) => {
+            if (items.length > 0) setAllGallery(items);
           })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'offer_coupons' }, () => {
-            void refreshPublicOffers();
+        );
+        fbUnsubs.push(
+          subscribePublicPackages((overrides) => {
+            if (overrides.length > 0) {
+              setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, overrides));
+            }
           })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'promotion_settings' }, () => {
-            void refreshPublicOffers();
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'testimonials' }, () => {
-            void refreshPublicOffers();
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'customer_reviews' }, () => {
-            void refreshPublicReviews();
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'scratch_settings' }, () => {
-            void refreshScratchState();
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'scratch_rewards' }, () => {
-            void refreshScratchState();
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'safari_packages' }, () => {
-            void refreshSiteState();
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, () => {
-            void refreshSiteState();
-          })
-          .subscribe((status) => {
-            setRealtimeConnected(status === 'SUBSCRIBED');
-          });
+        );
+      });
+    }
 
-        cleanup = () => {
-          setRealtimeConnected(false);
-          void sb.removeChannel(channel);
-        };
-      }
-    } else if (typeof window !== 'undefined' && 'EventSource' in window) {
+    if (typeof window !== 'undefined' && 'EventSource' in window) {
       const es = new EventSource('/api/offers/stream');
       es.addEventListener('connected', () => {
         setRealtimeConnected(true);
@@ -377,8 +398,12 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     }, 1000);
 
     return () => {
+      disposed = true;
       window.clearInterval(expiryPruneTimer);
       cleanup?.();
+      for (const unsub of fbUnsubs) {
+        unsub();
+      }
     };
   }, [refreshPublicOffers, refreshPublicReviews, refreshScratchState, refreshSiteState]);
 
@@ -493,6 +518,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         reviewStats,
         loading,
         realtimeConnected,
+        firebaseConnectionState,
+        recheckFirebaseConnection,
         buildWhatsAppUrl,
         refreshSiteData,
         refreshPublicOffers,

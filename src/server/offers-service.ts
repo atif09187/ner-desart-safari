@@ -1,12 +1,18 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import type { Request, Response, NextFunction } from 'express';
 import { BUSINESS_CONFIG, getCleanWhatsAppNumber } from '../config/business.js';
 import { CONTACT_CONFIG } from '../config/contact-config.ts';
 import { SAFARI_PACKAGES, SHARED_ADD_ONS, SafariPackage, calculatePackagePricing } from '../config/package-data.ts';
+import { GALLERY_LIST } from '../config/image-config.ts';
 import { CONFIGURED_OFFERS } from '../config/website-config.ts';
+import {
+  getFirebaseAdminFirestore,
+  getFirebaseProjectId,
+  hasFirebaseServiceCredentials,
+  verifyFirebaseAdminToken,
+} from './firebase-admin.ts';
 import { durationToMs, getDubaiDateIso, parseDubaiTimestampMs } from '../lib/dubai-time.ts';
 import {
   calculateBookingPrice,
@@ -14,6 +20,7 @@ import {
   isOfferCurrentlyLiveInDubai,
 } from '../utils/pricing-engine.ts';
 import {
+  AdminActivityLog,
   AdminAnalyticsDashboard,
   AdminNotificationRecord,
   AdminNotificationType,
@@ -38,6 +45,7 @@ import {
   OfferStatus,
   OfferValidationResponse,
   PackageOverrideRecord,
+  PaymentRecord,
   PromotionSettings,
   RevenueReportSummary,
   ScratchAdminOverview,
@@ -46,6 +54,8 @@ import {
   ScratchRedemptionRecord,
   ScratchReward,
   ScratchSettings,
+  SupportChatStatus,
+  SupportConversationRecord,
   SupportInquiryRecord,
   SupportInquiryStatus,
   VisitorOfferTimerRecord,
@@ -54,8 +64,10 @@ import type {
   CustomerReview,
   CustomerReviewSource,
   CustomerReviewStatus,
+  ManagedGalleryAsset,
   ReviewStats,
   SiteSettings,
+  SupportMessage,
 } from '../types/site.ts';
 
 interface StoredAnalyticsEvent {
@@ -81,6 +93,10 @@ interface LocalAdminCredential {
   updatedAt: string;
 }
 
+interface LocalSupportConversation extends SupportConversationRecord {
+  messages: SupportMessage[];
+}
+
 interface LocalOffersStore {
   offers: DynamicOffer[];
   redemptions: OfferRedemptionRecord[];
@@ -98,6 +114,10 @@ interface LocalOffersStore {
   packageOverrides: PackageOverrideRecord[];
   siteSettings: Partial<SiteSettings>;
   notifications: AdminNotificationRecord[];
+  paymentRecords: PaymentRecord[];
+  galleryItems: ManagedGalleryAsset[];
+  activityLogs: AdminActivityLog[];
+  supportConversations: LocalSupportConversation[];
   adminCredential?: LocalAdminCredential | null;
 }
 
@@ -105,7 +125,7 @@ interface AuthenticatedAdmin {
   id: string;
   email: string;
   role: 'super_admin' | 'offer_admin' | 'analyst';
-  authMode: 'supabase' | 'local';
+  authMode: 'firebase' | 'local';
 }
 
 declare global {
@@ -141,7 +161,6 @@ const VALID_COUNTDOWN_MODES: OfferCountdownMode[] = ['fixed_deadline', 'evergree
 const VALID_DURATION_UNITS: OfferDurationUnit[] = ['seconds', 'minutes', 'hours', 'days'];
 
 const STORE_FILE = path.resolve(process.cwd(), '.data', 'offers-store.json');
-const UPLOAD_ROOT = path.resolve(process.cwd(), 'public', 'uploads', 'offer-banners');
 
 function getSessionSecret(): string {
   const envSecret = process.env.ADMIN_SESSION_SECRET?.trim();
@@ -154,36 +173,6 @@ function getSessionSecret(): string {
   return globalThis.__ddstAdminSessionSecret;
 }
 
-function getSupabaseServerConfig(): { url: string; serviceRoleKey: string } | null {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (
-    !url ||
-    !key ||
-    url.includes('your-project-ref') ||
-    key.includes('your-supabase-service-role-key')
-  ) {
-    return null;
-  }
-  return { url, serviceRoleKey: key };
-}
-
-let cachedSupabaseAdmin: SupabaseClient | null = null;
-
-export function getSupabaseAdminClient(): SupabaseClient | null {
-  const cfg = getSupabaseServerConfig();
-  if (!cfg) return null;
-  if (!cachedSupabaseAdmin) {
-    cachedSupabaseAdmin = createClient(cfg.url, cfg.serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-  }
-  return cachedSupabaseAdmin;
-}
-
-export function isSupabaseServerEnabled(): boolean {
-  return Boolean(getSupabaseServerConfig());
-}
 
 // Mutex queue for atomic local file mutations
 let storeQueue: Promise<unknown> = Promise.resolve();
@@ -385,6 +374,14 @@ function readLocalStore(): LocalOffersStore {
       packageOverrides: [],
       siteSettings: {},
       notifications: [],
+      paymentRecords: [],
+      galleryItems: GALLERY_LIST.map((item, idx) => ({
+        ...item,
+        sortOrder: (idx + 1) * 10,
+        isPublished: true,
+      })),
+      activityLogs: [],
+      supportConversations: [],
       adminCredential: null,
     };
     fs.writeFileSync(STORE_FILE, JSON.stringify(initial, null, 2), 'utf-8');
@@ -431,6 +428,17 @@ function readLocalStore(): LocalOffersStore {
       siteSettings:
         parsed.siteSettings && typeof parsed.siteSettings === 'object' ? parsed.siteSettings : {},
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+      paymentRecords: Array.isArray(parsed.paymentRecords) ? parsed.paymentRecords : [],
+      galleryItems:
+        Array.isArray(parsed.galleryItems) && parsed.galleryItems.length > 0
+          ? parsed.galleryItems
+          : GALLERY_LIST.map((item, idx) => ({
+              ...item,
+              sortOrder: (idx + 1) * 10,
+              isPublished: true,
+            })),
+      activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
+      supportConversations: Array.isArray(parsed.supportConversations) ? parsed.supportConversations : [],
       adminCredential: parsed.adminCredential ?? null,
     };
   } catch {
@@ -451,6 +459,14 @@ function readLocalStore(): LocalOffersStore {
       packageOverrides: [],
       siteSettings: {},
       notifications: [],
+      paymentRecords: [],
+      galleryItems: GALLERY_LIST.map((item, idx) => ({
+        ...item,
+        sortOrder: (idx + 1) * 10,
+        isPublished: true,
+      })),
+      activityLogs: [],
+      supportConversations: [],
       adminCredential: null,
     };
   }
@@ -849,154 +865,10 @@ function validateOfferPayload(raw: Record<string, unknown>, existing?: DynamicOf
 }
 
 // ============================================================================
-// Supabase / Local Dual Data Operations
+// Firebase / Local Data Operations
 // ============================================================================
 
-interface SupabaseOfferRow {
-  id: string;
-  slug: string | null;
-  title: string;
-  subtitle: string;
-  description: string;
-  badge: string;
-  discount_type: OfferDiscountType;
-  discount_value: number;
-  max_discount_aed: number | null;
-  promo_unit_price_aed: number | null;
-  target_package_id: string;
-  target_package_slug: string;
-  original_price_aed: number | null;
-  discounted_price_aed: number | null;
-  banner_image_url: string | null;
-  cta_label: string;
-  cta_url: string | null;
-  display_positions: OfferDisplayPosition[];
-  status: OfferStatus;
-  priority: number;
-  auto_apply: boolean;
-  stackable: boolean;
-  start_at: string | null;
-  end_at: string | null;
-  countdown_mode?: OfferCountdownMode | null;
-  countdown_duration_value?: number | null;
-  countdown_duration_unit?: OfferDurationUnit | null;
-  timer_version?: number | null;
-  max_total_uses: number | null;
-  current_uses: number;
-  per_customer_limit: number;
-  created_at: string;
-  updated_at: string;
-  offer_eligibility_rules?: Array<{
-    allowed_package_ids: string[];
-    excluded_package_ids: string[];
-    min_adults: number;
-    min_guests: number;
-    max_guests: number | null;
-    min_booking_amount_aed: number;
-    applicable_travel_days: number[];
-    travel_date_start: string | null;
-    travel_date_end: string | null;
-    require_private_vehicle: boolean;
-  }> | {
-    allowed_package_ids: string[];
-    excluded_package_ids: string[];
-    min_adults: number;
-    min_guests: number;
-    max_guests: number | null;
-    min_booking_amount_aed: number;
-    applicable_travel_days: number[];
-    travel_date_start: string | null;
-    travel_date_end: string | null;
-    require_private_vehicle: boolean;
-  } | null;
-  offer_coupons?: Array<{
-    code: string;
-    is_active: boolean;
-  }> | null;
-}
-
-function mapSupabaseRowToDynamicOffer(row: SupabaseOfferRow): DynamicOffer {
-  const ruleObj = Array.isArray(row.offer_eligibility_rules)
-    ? row.offer_eligibility_rules[0]
-    : row.offer_eligibility_rules;
-  const activeCoupon = Array.isArray(row.offer_coupons)
-    ? row.offer_coupons.find((c) => c.is_active) || row.offer_coupons[0]
-    : undefined;
-
-  return syncDynamicOfferFields({
-    id: row.id,
-    slug: row.slug || row.id,
-    badge: row.badge || '',
-    title: row.title,
-    subtitle: row.subtitle || '',
-    description: row.description || '',
-    packageId: row.target_package_id || 'all',
-    packageSlug: row.target_package_slug || '/packages',
-    discountType: row.discount_type,
-    discountValue: Number(row.discount_value) || 0,
-    discountPercentage:
-      row.discount_type === 'percentage' ? Number(row.discount_value) || 0 : 0,
-    maxDiscountAed:
-      row.max_discount_aed !== null ? Number(row.max_discount_aed) : null,
-    promoUnitPriceAed:
-      row.promo_unit_price_aed !== null ? Number(row.promo_unit_price_aed) : undefined,
-    originalPriceAed: Number(row.original_price_aed) || 0,
-    discountedPriceAed: Number(row.discounted_price_aed) || 0,
-    expiryDate: row.end_at ? getDubaiDateIso(new Date(row.end_at)) : '2099-12-31',
-    couponCode: activeCoupon?.code || undefined,
-    bannerImageUrl: row.banner_image_url,
-    ctaLabel: row.cta_label || 'Claim Offer & Book',
-    ctaUrl: row.cta_url,
-    displayPositions: Array.isArray(row.display_positions)
-      ? row.display_positions
-      : ['offers_grid'],
-    status: row.status,
-    priority: row.priority ?? 100,
-    autoApply: Boolean(row.auto_apply),
-    stackable: Boolean(row.stackable),
-    startAt: row.start_at,
-    endAt: row.end_at,
-    countdownMode:
-      row.countdown_mode === 'evergreen_visitor' ? 'evergreen_visitor' : 'fixed_deadline',
-    countdownDurationValue:
-      row.countdown_duration_value !== null && row.countdown_duration_value !== undefined
-        ? Number(row.countdown_duration_value)
-        : null,
-    countdownDurationUnit: row.countdown_duration_unit ?? null,
-    timerVersion: row.timer_version ?? 1,
-    maxTotalUses: row.max_total_uses,
-    currentUses: row.current_uses ?? 0,
-    perCustomerLimit: row.per_customer_limit ?? 1,
-    rules: {
-      allowedPackageIds: ruleObj?.allowed_package_ids || [],
-      excludedPackageIds: ruleObj?.excluded_package_ids || [],
-      minAdults: ruleObj?.min_adults ?? 1,
-      minGuests: ruleObj?.min_guests ?? 1,
-      maxGuests: ruleObj?.max_guests ?? null,
-      minBookingAmountAed: Number(ruleObj?.min_booking_amount_aed) || 0,
-      applicableTravelDays: ruleObj?.applicable_travel_days || [],
-      travelDateStart: ruleObj?.travel_date_start || null,
-      travelDateEnd: ruleObj?.travel_date_end || null,
-      requirePrivateVehicle: Boolean(ruleObj?.require_private_vehicle),
-    },
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  });
-}
-
 async function fetchAllOffersFromDataSource(): Promise<DynamicOffer[]> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('offers')
-      .select('*, offer_eligibility_rules(*), offer_coupons(*)')
-      .order('priority', { ascending: true })
-      .order('updated_at', { ascending: false });
-    if (error) {
-      throw new Error(`Supabase offers query failed: ${error.message}`);
-    }
-    return (data as SupabaseOfferRow[]).map(mapSupabaseRowToDynamicOffer);
-  }
   const store = readLocalStore();
   return store.offers
     .map(syncDynamicOfferFields)
@@ -1057,22 +929,6 @@ function timersToExpiryMap(
 }
 
 export async function getPromotionSettings(): Promise<PromotionSettings> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('promotion_settings')
-      .select('promo_section_enabled, featured_offer_id, updated_at')
-      .eq('id', 'default')
-      .maybeSingle();
-    if (!error && data) {
-      return {
-        promoSectionEnabled: data.promo_section_enabled !== false,
-        featuredOfferId: data.featured_offer_id ?? null,
-        updatedAt: data.updated_at || new Date().toISOString(),
-      };
-    }
-    return defaultPromotionSettings();
-  }
   const store = readLocalStore();
   return store.promotionSettings || defaultPromotionSettings();
 }
@@ -1095,22 +951,6 @@ export async function updatePromotionSettings(
         : null,
     updatedAt: new Date().toISOString(),
   };
-
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.from('promotion_settings').upsert(
-      {
-        id: 'default',
-        promo_section_enabled: next.promoSectionEnabled,
-        featured_offer_id: next.featuredOfferId,
-        updated_by: adminUserId || null,
-        updated_at: next.updatedAt,
-      },
-      { onConflict: 'id' }
-    );
-    if (error) throw new Error(error.message);
-    return next;
-  }
 
   return withStoreLock(async () => {
     const store = readLocalStore();
@@ -1141,35 +981,6 @@ export async function getOrCreateVisitorOfferTimers(
   });
 
   if (evergreenOffers.length === 0) return {};
-
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const entries = await Promise.all(
-      evergreenOffers.map(async (offer) => {
-        const { data, error } = await sb.rpc('get_or_create_visitor_offer_timer', {
-          p_visitor_key: cleanKey,
-          p_offer_id: offer.id,
-        });
-        if (error || !data) return null;
-        const row = Array.isArray(data) ? data[0] : data;
-        if (!row?.expires_at) return null;
-        const expiresAt = String(row.expires_at);
-        const rec: VisitorOfferTimerRecord = {
-          offerId: offer.id,
-          timerVersion: Number(row.timer_version) || offer.timerVersion || 1,
-          startedAt: String(row.started_at || new Date().toISOString()),
-          expiresAt,
-          expired: nowMs >= Date.parse(expiresAt),
-        };
-        return [offer.id, rec] as const;
-      })
-    );
-    const result: Record<string, VisitorOfferTimerRecord> = {};
-    for (const entry of entries) {
-      if (entry) result[entry[0]] = entry[1];
-    }
-    return result;
-  }
 
   return withStoreLock(async () => {
     const store = readLocalStore();
@@ -1258,38 +1069,6 @@ export async function getAdminAllOffers(): Promise<DynamicOffer[]> {
 // Admin-Managed Testimonials (Carousel Data Source)
 // ============================================================================
 
-interface SupabaseTestimonialRow {
-  id: string;
-  customer_name: string;
-  customer_location: string;
-  package_id: string | null;
-  package_name: string;
-  travel_date: string | null;
-  rating: number;
-  quote: string;
-  sort_order: number;
-  is_published: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-function mapSupabaseTestimonial(row: SupabaseTestimonialRow): AdminTestimonial {
-  return {
-    id: row.id,
-    customerName: row.customer_name,
-    customerLocation: row.customer_location || '',
-    packageId: row.package_id || null,
-    packageName: row.package_name || '',
-    travelDate: row.travel_date || null,
-    rating: Math.min(5, Math.max(1, Math.round(Number(row.rating) || 5))),
-    quote: row.quote,
-    sortOrder: Number(row.sort_order) || 100,
-    isPublished: row.is_published !== false,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
 function validateTestimonialPayload(
   raw: Record<string, unknown>,
   existing?: AdminTestimonial
@@ -1362,17 +1141,6 @@ function validateTestimonialPayload(
 }
 
 export async function getPublicTestimonials(): Promise<AdminTestimonial[]> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('testimonials')
-      .select('*')
-      .eq('is_published', true)
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: false });
-    if (error) return [];
-    return (data as SupabaseTestimonialRow[]).map(mapSupabaseTestimonial);
-  }
   const store = readLocalStore();
   return [...store.testimonials]
     .filter((t) => t.isPublished !== false)
@@ -1380,16 +1148,6 @@ export async function getPublicTestimonials(): Promise<AdminTestimonial[]> {
 }
 
 export async function getAdminAllTestimonials(): Promise<AdminTestimonial[]> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('testimonials')
-      .select('*')
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: false });
-    if (error) throw new Error(error.message);
-    return (data as SupabaseTestimonialRow[]).map(mapSupabaseTestimonial);
-  }
   const store = readLocalStore();
   return [...store.testimonials].sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
 }
@@ -1399,35 +1157,6 @@ export async function upsertTestimonialRecord(
   existingId?: string,
   adminUserId?: string
 ): Promise<AdminTestimonial> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    let existing: AdminTestimonial | undefined;
-    if (existingId) {
-      const all = await getAdminAllTestimonials();
-      existing = all.find((t) => t.id === existingId);
-      if (!existing) throw new Error('Testimonial not found.');
-    }
-    const validated = validateTestimonialPayload(payload, existing);
-    const { error } = await sb.from('testimonials').upsert(
-      {
-        id: validated.id,
-        customer_name: validated.customerName,
-        customer_location: validated.customerLocation,
-        package_id: validated.packageId,
-        package_name: validated.packageName,
-        travel_date: validated.travelDate,
-        rating: validated.rating,
-        quote: validated.quote,
-        sort_order: validated.sortOrder,
-        is_published: validated.isPublished,
-        ...(existingId ? {} : adminUserId ? { created_by: adminUserId } : {}),
-      },
-      { onConflict: 'id' }
-    );
-    if (error) throw new Error(error.message);
-    return validated;
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const existing = existingId
@@ -1453,19 +1182,6 @@ export async function toggleTestimonialPublishedRecord(
   id: string,
   isPublished: boolean
 ): Promise<AdminTestimonial> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb
-      .from('testimonials')
-      .update({ is_published: isPublished })
-      .eq('id', id);
-    if (error) throw new Error(error.message);
-    const all = await getAdminAllTestimonials();
-    const found = all.find((t) => t.id === id);
-    if (!found) throw new Error('Testimonial not found.');
-    return found;
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const idx = store.testimonials.findIndex((t) => t.id === id);
@@ -1482,13 +1198,6 @@ export async function toggleTestimonialPublishedRecord(
 }
 
 export async function deleteTestimonialRecord(id: string): Promise<void> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.from('testimonials').delete().eq('id', id);
-    if (error) throw new Error(error.message);
-    return;
-  }
-
   await withStoreLock(async () => {
     const store = readLocalStore();
     store.testimonials = store.testimonials.filter((t) => t.id !== id);
@@ -1502,97 +1211,6 @@ export async function upsertOfferRecord(
   existingId?: string,
   adminUserId?: string
 ): Promise<DynamicOffer> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    let existing: DynamicOffer | undefined;
-    if (existingId) {
-      const all = await fetchAllOffersFromDataSource();
-      existing = all.find((o) => o.id === existingId);
-      if (!existing) throw new Error('Offer not found');
-    }
-    const validated = validateOfferPayload(payload, existing);
-    const offerRow = {
-      id: validated.id,
-      slug: validated.slug,
-      title: validated.title,
-      subtitle: validated.subtitle,
-      description: validated.description,
-      badge: validated.badge,
-      discount_type: validated.discountType === 'bogo_adults' ? 'custom' : validated.discountType,
-      discount_value: validated.discountValue,
-      max_discount_aed: validated.maxDiscountAed,
-      promo_unit_price_aed: validated.promoUnitPriceAed ?? null,
-      target_package_id: validated.packageId,
-      target_package_slug: validated.packageSlug,
-      original_price_aed: validated.originalPriceAed,
-      discounted_price_aed: validated.discountedPriceAed,
-      banner_image_url: validated.bannerImageUrl ?? null,
-      cta_label: validated.ctaLabel || 'Claim Offer & Book',
-      cta_url: validated.ctaUrl ?? null,
-      display_positions: validated.displayPositions,
-      status: validated.status,
-      priority: validated.priority,
-      auto_apply: validated.autoApply,
-      stackable: false,
-      start_at: validated.startAt,
-      end_at: validated.endAt,
-      countdown_mode: validated.countdownMode,
-      countdown_duration_value: validated.countdownDurationValue,
-      countdown_duration_unit: validated.countdownDurationUnit,
-      timer_version: validated.timerVersion,
-      max_total_uses: validated.maxTotalUses,
-      per_customer_limit: validated.perCustomerLimit,
-      ...(existingId ? {} : adminUserId ? { created_by: adminUserId } : {}),
-    };
-
-    const { error: offerErr } = await sb
-      .from('offers')
-      .upsert(offerRow, { onConflict: 'id' });
-    if (offerErr) throw new Error(offerErr.message);
-
-    const { error: ruleErr } = await sb.from('offer_eligibility_rules').upsert(
-      {
-        offer_id: validated.id,
-        allowed_package_ids: validated.rules.allowedPackageIds,
-        excluded_package_ids: validated.rules.excludedPackageIds,
-        min_adults: validated.rules.minAdults,
-        min_guests: validated.rules.minGuests,
-        max_guests: validated.rules.maxGuests,
-        min_booking_amount_aed: validated.rules.minBookingAmountAed,
-        applicable_travel_days: validated.rules.applicableTravelDays,
-        travel_date_start: validated.rules.travelDateStart,
-        travel_date_end: validated.rules.travelDateEnd,
-        require_private_vehicle: validated.rules.requirePrivateVehicle,
-      },
-      { onConflict: 'offer_id' }
-    );
-    if (ruleErr) throw new Error(ruleErr.message);
-
-    if (validated.couponCode) {
-      await sb
-        .from('offer_coupons')
-        .update({ is_active: false })
-        .eq('offer_id', validated.id);
-      const { error: couponErr } = await sb.from('offer_coupons').upsert(
-        {
-          offer_id: validated.id,
-          code: validated.couponCode,
-          is_active: true,
-          expires_at: validated.endAt,
-        },
-        { onConflict: 'normalized_code' }
-      );
-      if (couponErr) throw new Error(couponErr.message);
-    } else {
-      await sb
-        .from('offer_coupons')
-        .update({ is_active: false })
-        .eq('offer_id', validated.id);
-    }
-
-    return validated;
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const existing = existingId ? store.offers.find((o) => o.id === existingId) : undefined;
@@ -1632,16 +1250,6 @@ export async function updateOfferStatusRecord(
   if (!VALID_STATUSES.includes(status)) {
     throw new Error('Invalid offer status.');
   }
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.from('offers').update({ status }).eq('id', offerId);
-    if (error) throw new Error(error.message);
-    const all = await getAdminAllOffers();
-    const found = all.find((o) => o.id === offerId);
-    if (!found) throw new Error('Offer not found');
-    return found;
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const idx = store.offers.findIndex((o) => o.id === offerId);
@@ -1678,23 +1286,6 @@ export async function duplicateOfferRecord(offerId: string): Promise<DynamicOffe
 }
 
 export async function deleteOfferRecord(offerId: string): Promise<void> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { count } = await sb
-      .from('offer_redemptions')
-      .select('id', { count: 'exact', head: true })
-      .eq('offer_id', offerId);
-    if ((count ?? 0) > 0) {
-      // Preserve redemption ledger integrity by archiving instead of hard deleting
-      const { error } = await sb.from('offers').update({ status: 'archived' }).eq('id', offerId);
-      if (error) throw new Error(error.message);
-      return;
-    }
-    const { error } = await sb.from('offers').delete().eq('id', offerId);
-    if (error) throw new Error(error.message);
-    return;
-  }
-
   await withStoreLock(async () => {
     const store = readLocalStore();
     const hasRedemptions = store.redemptions.some((r) => r.offerId === offerId);
@@ -1713,84 +1304,10 @@ export async function deleteOfferRecord(offerId: string): Promise<void> {
 }
 
 // ============================================================================
-// Scratch & Win Coupon Service (Supabase + Local Atomic Fallback)
+// Scratch & Win Coupon Service (Firebase + Local Atomic Store)
 // ============================================================================
 
-function mapSupabaseScratchSettings(row: Record<string, unknown> | null): ScratchSettings {
-  if (!row) return defaultScratchSettings();
-  return {
-    isEnabled: row.is_enabled !== false,
-    popupDelaySeconds: Math.min(60, Math.max(0, Number(row.popup_delay_seconds ?? 3))),
-    expiryMinutes: Math.min(1440, Math.max(1, Number(row.expiry_minutes ?? 10))),
-    dailyScratchLimit: Math.min(20, Math.max(1, Number(row.daily_scratch_limit ?? 1))),
-    soundEnabled: row.sound_enabled !== false,
-    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-  };
-}
-
-function mapSupabaseScratchReward(row: Record<string, unknown>): ScratchReward {
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    badge: String(row.badge || 'Desert Reward'),
-    couponCode: String(row.coupon_code).toUpperCase(),
-    discountAed: Math.max(1, Math.round(Number(row.discount_aed) || 10)),
-    weight: Math.max(1, Math.round(Number(row.weight) || 25)),
-    eligiblePackageIds: Array.isArray(row.eligible_package_ids)
-      ? row.eligible_package_ids.map(String).filter(Boolean)
-      : [],
-    isActive: row.is_active !== false,
-    maxTotalUses:
-      row.max_total_uses !== null && row.max_total_uses !== undefined
-        ? Math.max(1, Math.round(Number(row.max_total_uses)))
-        : null,
-    currentUses: Math.max(0, Math.round(Number(row.current_uses) || 0)),
-    sortOrder: Math.round(Number(row.sort_order) || 100),
-    createdAt: row.created_at ? String(row.created_at) : undefined,
-    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-  };
-}
-
-function mapSupabaseScratchClaim(row: Record<string, unknown>): ScratchClaim {
-  const expiresAt = String(row.expires_at);
-  const rawStatus = String(row.status || 'active') as ScratchClaim['status'];
-  const effectiveStatus: ScratchClaim['status'] =
-    rawStatus === 'active' && Date.parse(expiresAt) <= Date.now() ? 'expired' : rawStatus;
-
-  return {
-    id: String(row.id),
-    visitorKey: String(row.visitor_key),
-    rewardId: String(row.reward_id),
-    title: String(row.title),
-    badge: String(row.badge || 'Desert Reward'),
-    baseCouponCode: String(row.base_coupon_code).toUpperCase(),
-    uniqueCode: String(row.unique_code).toUpperCase(),
-    discountAed: Math.max(1, Math.round(Number(row.discount_aed) || 10)),
-    eligiblePackageIds: Array.isArray(row.eligible_package_ids)
-      ? row.eligible_package_ids.map(String).filter(Boolean)
-      : [],
-    dubaiDate: String(row.dubai_date),
-    revealedAt: String(row.revealed_at),
-    expiresAt,
-    status: effectiveStatus,
-    bookingReference: row.booking_reference ? String(row.booking_reference) : null,
-    redeemedAt: row.redeemed_at ? String(row.redeemed_at) : null,
-  };
-}
-
 export async function getScratchSettings(): Promise<ScratchSettings> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('scratch_settings')
-      .select('*')
-      .eq('id', 'default')
-      .maybeSingle();
-    if (!error && data) {
-      return mapSupabaseScratchSettings(data as Record<string, unknown>);
-    }
-    return defaultScratchSettings();
-  }
   const store = readLocalStore();
   return store.scratchSettings || defaultScratchSettings();
 }
@@ -1841,25 +1358,6 @@ export async function updateScratchSettings(
     updatedAt: new Date().toISOString(),
   };
 
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.from('scratch_settings').upsert(
-      {
-        id: 'default',
-        is_enabled: next.isEnabled,
-        popup_delay_seconds: next.popupDelaySeconds,
-        expiry_minutes: next.expiryMinutes,
-        daily_scratch_limit: next.dailyScratchLimit,
-        sound_enabled: next.soundEnabled,
-        updated_by: adminUserId || null,
-        updated_at: next.updatedAt,
-      },
-      { onConflict: 'id' }
-    );
-    if (error) throw new Error(error.message);
-    return next;
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     store.scratchSettings = next;
@@ -1870,16 +1368,6 @@ export async function updateScratchSettings(
 }
 
 export async function getScratchRewardsAdmin(): Promise<ScratchReward[]> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('scratch_rewards')
-      .select('*')
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: true });
-    if (error) throw new Error(error.message);
-    return (data || []).map((r) => mapSupabaseScratchReward(r as Record<string, unknown>));
-  }
   const store = readLocalStore();
   return [...store.scratchRewards].sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
 }
@@ -1946,35 +1434,6 @@ export async function upsertScratchReward(
   existingId?: string,
   adminUserId?: string
 ): Promise<ScratchReward> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    let existing: ScratchReward | undefined;
-    if (existingId) {
-      const all = await getScratchRewardsAdmin();
-      existing = all.find((r) => r.id === existingId);
-      if (!existing) throw new Error('Scratch reward not found.');
-    }
-    const validated = validateScratchRewardPayload(payload, existing);
-    const { error } = await sb.from('scratch_rewards').upsert(
-      {
-        id: validated.id,
-        title: validated.title,
-        badge: validated.badge,
-        coupon_code: validated.couponCode,
-        discount_aed: validated.discountAed,
-        weight: validated.weight,
-        eligible_package_ids: validated.eligiblePackageIds,
-        is_active: validated.isActive,
-        max_total_uses: validated.maxTotalUses,
-        sort_order: validated.sortOrder,
-        ...(existingId ? {} : adminUserId ? { created_by: adminUserId } : {}),
-      },
-      { onConflict: 'id' }
-    );
-    if (error) throw new Error(error.message);
-    return validated;
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const existing = existingId
@@ -2004,25 +1463,6 @@ export async function upsertScratchReward(
 }
 
 export async function deleteScratchReward(rewardId: string): Promise<void> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { count } = await sb
-      .from('scratch_redemptions')
-      .select('id', { count: 'exact', head: true })
-      .eq('reward_id', rewardId);
-    if ((count ?? 0) > 0) {
-      const { error } = await sb
-        .from('scratch_rewards')
-        .update({ is_active: false })
-        .eq('id', rewardId);
-      if (error) throw new Error(error.message);
-      return;
-    }
-    const { error } = await sb.from('scratch_rewards').delete().eq('id', rewardId);
-    if (error) throw new Error(error.message);
-    return;
-  }
-
   await withStoreLock(async () => {
     const store = readLocalStore();
     const hasRedemptions = store.scratchRedemptions.some((r) => r.rewardId === rewardId);
@@ -2043,48 +1483,6 @@ export async function getScratchPublicState(visitorKey: string): Promise<Scratch
   const dubaiDate = getDubaiDateIso();
   const nowMs = Date.now();
   const settings = await getScratchSettings();
-
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const [{ data: activeRows }, { count: todayCount }] = await Promise.all([
-      sb
-        .from('scratch_claims')
-        .select('*')
-        .eq('visitor_key', cleanKey)
-        .eq('status', 'active')
-        .gt('expires_at', new Date(nowMs).toISOString())
-        .order('revealed_at', { ascending: false })
-        .limit(1),
-      sb
-        .from('scratch_claims')
-        .select('id', { count: 'exact', head: true })
-        .eq('visitor_key', cleanKey)
-        .eq('dubai_date', dubaiDate),
-    ]);
-
-    const activeClaim =
-      activeRows && activeRows[0]
-        ? mapSupabaseScratchClaim(activeRows[0] as Record<string, unknown>)
-        : null;
-    const scratchesToday = Math.max(0, Number(todayCount) || 0);
-    const remainingScratchesToday = Math.max(0, settings.dailyScratchLimit - scratchesToday);
-    const { count: rewardCount } = await sb
-      .from('scratch_rewards')
-      .select('id', { count: 'exact', head: true })
-      .eq('is_active', true);
-
-    return {
-      settings,
-      activeClaim,
-      scratchesToday,
-      remainingScratchesToday,
-      canScratch: Boolean(
-        settings.isEnabled && !activeClaim && remainingScratchesToday > 0 && (rewardCount ?? 0) > 0
-      ),
-      serverNowMs: nowMs,
-      dubaiDate,
-    };
-  }
 
   return withStoreLock(async () => {
     const store = readLocalStore();
@@ -2133,17 +1531,6 @@ export async function revealScratchReward(visitorKey: string): Promise<ScratchPu
   const cleanKey = sanitizeVisitorKey(visitorKey);
   if (!cleanKey) {
     throw new Error('Valid visitor session is required to reveal a scratch reward.');
-  }
-
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb.rpc('reveal_scratch_reward_atomic', {
-      p_visitor_key: cleanKey,
-    });
-    if (error) throw new Error(error.message);
-    const row = Array.isArray(data) ? data[0] : data;
-    if (!row) throw new Error('Unable to issue scratch coupon.');
-    return getScratchPublicState(cleanKey);
   }
 
   await withStoreLock(async () => {
@@ -2246,128 +1633,6 @@ async function resolveScratchCouponMatch(
   }
 
   const nowMs = Date.now();
-  const sb = getSupabaseAdminClient();
-
-  if (sb) {
-    // 1. Check unique claim code first
-    const { data: claimByUnique } = await sb
-      .from('scratch_claims')
-      .select('*')
-      .eq('normalized_unique_code', cleanCoupon)
-      .maybeSingle();
-
-    if (claimByUnique) {
-      const claim = mapSupabaseScratchClaim(claimByUnique as Record<string, unknown>);
-      if (claim.status === 'redeemed') {
-        return {
-          offer: null,
-          claim,
-          reward: null,
-          errorReason: 'This scratch coupon has already been redeemed.',
-        };
-      }
-      if (claim.status === 'expired' || Date.parse(claim.expiresAt) <= nowMs) {
-        return {
-          offer: null,
-          claim,
-          reward: null,
-          errorReason: 'Your 10-minute scratch coupon has expired and can no longer be applied.',
-        };
-      }
-      const { data: rwRow } = await sb
-        .from('scratch_rewards')
-        .select('*')
-        .eq('id', claim.rewardId)
-        .maybeSingle();
-      const reward = rwRow ? mapSupabaseScratchReward(rwRow as Record<string, unknown>) : null;
-      if (!reward || !reward.isActive) {
-        return {
-          offer: null,
-          claim,
-          reward,
-          errorReason: 'This scratch coupon is currently disabled by the operator.',
-        };
-      }
-      if (reward.maxTotalUses !== null && reward.currentUses >= reward.maxTotalUses) {
-        return {
-          offer: null,
-          claim,
-          reward,
-          errorReason: 'This scratch coupon has reached its maximum total redemptions.',
-        };
-      }
-      return {
-        offer: buildOfferFromScratchData({
-          id: claim.rewardId,
-          title: reward.title,
-          badge: reward.badge,
-          couponCode: claim.uniqueCode,
-          discountAed: reward.discountAed,
-          eligiblePackageIds: reward.eligiblePackageIds,
-          expiresAt: claim.expiresAt,
-        }),
-        claim,
-        reward,
-        errorReason: null,
-      };
-    }
-
-    // 2. Check active scratch reward by base admin coupon code (supports manual coupon entry)
-    const { data: rwByCode } = await sb
-      .from('scratch_rewards')
-      .select('*')
-      .eq('normalized_code', cleanCoupon)
-      .maybeSingle();
-
-    if (rwByCode) {
-      const reward = mapSupabaseScratchReward(rwByCode as Record<string, unknown>);
-      if (!reward.isActive) {
-        return {
-          offer: null,
-          claim: null,
-          reward,
-          errorReason: `Coupon "${cleanCoupon}" is currently inactive.`,
-        };
-      }
-      if (reward.maxTotalUses !== null && reward.currentUses >= reward.maxTotalUses) {
-        return {
-          offer: null,
-          claim: null,
-          reward,
-          errorReason: `Coupon "${cleanCoupon}" has reached its redemption cap.`,
-        };
-      }
-      let activeClaim: ScratchClaim | null = null;
-      if (visitorKey) {
-        const { data: vClaims } = await sb
-          .from('scratch_claims')
-          .select('*')
-          .eq('visitor_key', visitorKey)
-          .eq('reward_id', reward.id)
-          .order('revealed_at', { ascending: false })
-          .limit(1);
-        if (vClaims && vClaims[0]) {
-          activeClaim = mapSupabaseScratchClaim(vClaims[0] as Record<string, unknown>);
-        }
-      }
-      return {
-        offer: buildOfferFromScratchData({
-          id: reward.id,
-          title: reward.title,
-          badge: reward.badge,
-          couponCode: reward.couponCode,
-          discountAed: reward.discountAed,
-          eligiblePackageIds: reward.eligiblePackageIds,
-          expiresAt: activeClaim && activeClaim.status === 'active' ? activeClaim.expiresAt : null,
-        }),
-        claim: activeClaim && activeClaim.status === 'active' ? activeClaim : null,
-        reward,
-        errorReason: null,
-      };
-    }
-
-    return { offer: null, claim: null, reward: null, errorReason: null };
-  }
 
   // Local store fallback
   const store = readLocalStore();
@@ -2475,49 +1740,6 @@ export async function getScratchAdminOverview(): Promise<ScratchAdminOverview> {
   const settings = await getScratchSettings();
   const rewards = await getScratchRewardsAdmin();
   const dubaiDate = getDubaiDateIso();
-  const sb = getSupabaseAdminClient();
-
-  if (sb) {
-    const [{ data: redRows }, { count: claimsToday }] = await Promise.all([
-      sb
-        .from('scratch_redemptions')
-        .select('*')
-        .order('redeemed_at', { ascending: false })
-        .limit(100),
-      sb
-        .from('scratch_claims')
-        .select('id', { count: 'exact', head: true })
-        .eq('dubai_date', dubaiDate),
-    ]);
-
-    const redemptions: ScratchRedemptionRecord[] = (redRows || []).map((r: Record<string, unknown>) => ({
-      id: String(r.id),
-      claimId: r.claim_id ? String(r.claim_id) : null,
-      rewardId: String(r.reward_id),
-      rewardTitle: rewards.find((rw) => rw.id === r.reward_id)?.title,
-      couponCode: String(r.coupon_code),
-      bookingReference: String(r.booking_reference),
-      customerIdentifier: maskIdentifier(String(r.customer_identifier)),
-      customerEmail: r.customer_email ? maskIdentifier(String(r.customer_email)) : null,
-      packageId: String(r.package_id),
-      travelDate: String(r.travel_date),
-      adults: Number(r.adults) || 1,
-      children: Number(r.children) || 0,
-      originalAmountAed: Number(r.original_amount_aed) || 0,
-      discountAmountAed: Number(r.discount_amount_aed) || 0,
-      finalAmountAed: Number(r.final_amount_aed) || 0,
-      status: (r.status as ScratchRedemptionRecord['status']) || 'applied',
-      redeemedAt: String(r.redeemed_at),
-    }));
-
-    return {
-      settings,
-      rewards,
-      redemptions,
-      claimsCountToday: Math.max(0, Number(claimsToday) || 0),
-      dubaiDate,
-    };
-  }
 
   const store = readLocalStore();
   return {
@@ -2772,50 +1994,6 @@ export async function redeemOfferServerSide(params: {
 
     const reward = scratchMatch.reward;
     const claim = scratchMatch.claim;
-    const sb = getSupabaseAdminClient();
-
-    if (sb) {
-      const { data: redemptionId, error } = await sb.rpc('redeem_scratch_coupon_atomic', {
-        p_claim_id: claim?.id || null,
-        p_reward_id: reward.id,
-        p_coupon_code: cleanCoupon || reward.couponCode,
-        p_booking_reference: bookingRef,
-        p_customer_identifier: customerId,
-        p_customer_email: params.customerEmail?.trim().toLowerCase() || null,
-        p_package_id: params.packageId,
-        p_travel_date: params.travelDate,
-        p_adults: Math.max(1, Math.floor(params.adults)),
-        p_children: Math.max(0, Math.floor(params.children || 0)),
-        p_original_amount_aed: validation.baselineTotalAed,
-        p_discount_amount_aed: validation.savingsAed,
-        p_final_amount_aed: validation.finalTotalAed,
-      });
-      if (error) {
-        throw new Error(error.message);
-      }
-
-      return {
-        validation,
-        redemption: {
-          id: String(redemptionId || crypto.randomUUID()),
-          offerId: validation.appliedOffer.id,
-          offerTitle: reward.title,
-          couponCode: cleanCoupon || reward.couponCode,
-          bookingReference: bookingRef,
-          customerIdentifier: customerId,
-          customerEmail: params.customerEmail?.trim().toLowerCase() || null,
-          packageId: params.packageId,
-          travelDate: params.travelDate,
-          adults: Math.max(1, Math.floor(params.adults)),
-          children: Math.max(0, Math.floor(params.children || 0)),
-          originalAmountAed: validation.baselineTotalAed,
-          discountAmountAed: validation.savingsAed,
-          finalAmountAed: validation.finalTotalAed,
-          status: 'applied',
-          redeemedAt: new Date().toISOString(),
-        },
-      };
-    }
 
     return withStoreLock(async () => {
       const store = readLocalStore();
@@ -2930,51 +2108,6 @@ export async function redeemOfferServerSide(params: {
   }
 
   const targetOfferId = validation.appliedOffer.id;
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb.rpc('redeem_offer_atomic', {
-      p_offer_id: targetOfferId,
-      p_booking_reference: bookingRef,
-      p_customer_identifier: customerId,
-      p_package_id: params.packageId,
-      p_travel_date: params.travelDate,
-      p_adults: Math.max(1, Math.floor(params.adults)),
-      p_children: Math.max(0, Math.floor(params.children || 0)),
-      p_original_amount_aed: validation.baselineTotalAed,
-      p_discount_amount_aed: validation.savingsAed,
-      p_final_amount_aed: validation.finalTotalAed,
-      p_coupon_code: params.couponCode?.trim().toUpperCase() || null,
-      p_customer_email: params.customerEmail?.trim().toLowerCase() || null,
-      p_idempotency_key: params.idempotencyKey || `${targetOfferId}:${bookingRef}`,
-      p_visitor_key: params.visitorKey || null,
-    });
-    if (error) {
-      throw new Error(error.message);
-    }
-    const row = Array.isArray(data) ? data[0] : data;
-    return {
-      validation,
-      redemption: {
-        id: row?.redemption_id || crypto.randomUUID(),
-        offerId: targetOfferId,
-        offerTitle: validation.appliedOffer.title,
-        couponCode: validation.appliedOffer.couponCode || null,
-        bookingReference: bookingRef,
-        customerIdentifier: customerId,
-        customerEmail: params.customerEmail?.trim().toLowerCase() || null,
-        packageId: params.packageId,
-        travelDate: params.travelDate,
-        adults: Math.max(1, Math.floor(params.adults)),
-        children: Math.max(0, Math.floor(params.children || 0)),
-        originalAmountAed: validation.baselineTotalAed,
-        discountAmountAed: validation.savingsAed,
-        finalAmountAed: validation.finalTotalAed,
-        status: 'applied',
-        redeemedAt: new Date().toISOString(),
-      },
-    };
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const idempotencyKey = params.idempotencyKey || `${targetOfferId}:${bookingRef}`;
@@ -3069,17 +2202,6 @@ export async function recordOfferAnalyticsEvent(params: {
   const validTypes = ['impression', 'click', 'eligibility_check', 'checkout_apply'];
   if (!validTypes.includes(params.eventType)) return;
 
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    await sb.from('offer_analytics_events').insert({
-      offer_id: params.offerId,
-      event_type: params.eventType,
-      position: params.position || null,
-      package_id: params.packageId || null,
-    });
-    return;
-  }
-
   await withStoreLock(async () => {
     const store = readLocalStore();
     if (!store.offers.some((o) => o.id === params.offerId)) return;
@@ -3101,61 +2223,17 @@ export async function recordOfferAnalyticsEvent(params: {
 
 export async function getAdminAnalyticsDashboard(): Promise<AdminAnalyticsDashboard> {
   const allOffers = await getAdminAllOffers();
-  const sb = getSupabaseAdminClient();
 
   let redemptions: OfferRedemptionRecord[] = [];
   let events: StoredAnalyticsEvent[] = [];
 
-  if (sb) {
-    const [{ data: rdRows }, { data: evRows }] = await Promise.all([
-      sb
-        .from('offer_redemptions')
-        .select('*')
-        .order('redeemed_at', { ascending: false })
-        .limit(100),
-      sb
-        .from('offer_analytics_events')
-        .select('id, offer_id, event_type, position, package_id, created_at')
-        .order('created_at', { ascending: false })
-        .limit(5000),
-    ]);
-
-    redemptions = (rdRows || []).map((r: Record<string, unknown>) => ({
-      id: String(r.id),
-      offerId: String(r.offer_id),
-      offerTitle: allOffers.find((o) => o.id === r.offer_id)?.title,
-      couponCode: r.coupon_code ? String(r.coupon_code) : null,
-      bookingReference: String(r.booking_reference),
-      customerIdentifier: maskIdentifier(String(r.customer_identifier)),
-      customerEmail: r.customer_email ? maskIdentifier(String(r.customer_email)) : null,
-      packageId: String(r.package_id),
-      travelDate: String(r.travel_date),
-      adults: Number(r.adults) || 1,
-      children: Number(r.children) || 0,
-      originalAmountAed: Number(r.original_amount_aed) || 0,
-      discountAmountAed: Number(r.discount_amount_aed) || 0,
-      finalAmountAed: Number(r.final_amount_aed) || 0,
-      status: (r.status as 'applied' | 'reversed' | 'cancelled') || 'applied',
-      redeemedAt: String(r.redeemed_at),
-    }));
-
-    events = (evRows || []).map((e: Record<string, unknown>) => ({
-      id: String(e.id),
-      offerId: String(e.offer_id),
-      eventType: e.event_type as StoredAnalyticsEvent['eventType'],
-      position: e.position ? String(e.position) : undefined,
-      packageId: e.package_id ? String(e.package_id) : undefined,
-      createdAt: String(e.created_at),
-    }));
-  } else {
-    const store = readLocalStore();
-    redemptions = store.redemptions.slice(0, 100).map((r) => ({
-      ...r,
-      customerIdentifier: maskIdentifier(r.customerIdentifier),
-      customerEmail: r.customerEmail ? maskIdentifier(r.customerEmail) : null,
-    }));
-    events = store.analyticsEvents;
-  }
+  const store = readLocalStore();
+  redemptions = store.redemptions.slice(0, 100).map((r) => ({
+    ...r,
+    customerIdentifier: maskIdentifier(r.customerIdentifier),
+    customerEmail: r.customerEmail ? maskIdentifier(r.customerEmail) : null,
+  }));
+  events = store.analyticsEvents;
 
   const rows: OfferAnalyticsRow[] = allOffers.map((offer) => {
     const offerEvents = events.filter((e) => e.offerId === offer.id);
@@ -3214,93 +2292,7 @@ function maskIdentifier(val: string): string {
 }
 
 // ============================================================================
-// Secure Banner Upload (Magic-byte + Size + Confinement Checked)
-// ============================================================================
-
-function detectImageExtension(buf: Buffer, declaredMime: string): { ext: string; mime: string } | null {
-  if (buf.length < 12) return null;
-  // JPEG: FF D8 FF
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff && declaredMime === 'image/jpeg') {
-    return { ext: 'jpg', mime: 'image/jpeg' };
-  }
-  // PNG: 89 50 4E 47
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    declaredMime === 'image/png'
-  ) {
-    return { ext: 'png', mime: 'image/png' };
-  }
-  // WEBP: RIFF....WEBP
-  if (
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP' &&
-    declaredMime === 'image/webp'
-  ) {
-    return { ext: 'webp', mime: 'image/webp' };
-  }
-  // AVIF: ....ftypavif or ....ftypavis
-  if (
-    buf.subarray(4, 8).toString('ascii') === 'ftyp' &&
-    (buf.subarray(8, 12).toString('ascii') === 'avif' ||
-      buf.subarray(8, 12).toString('ascii') === 'avis') &&
-    declaredMime === 'image/avif'
-  ) {
-    return { ext: 'avif', mime: 'image/avif' };
-  }
-  return null;
-}
-
-export async function uploadOfferBannerImage(params: {
-  mimeType: string;
-  dataBase64: string;
-}): Promise<{ url: string }> {
-  const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
-  const mimeType = (params.mimeType || '').trim().toLowerCase();
-  if (!allowedMimes.includes(mimeType)) {
-    throw new Error('Only JPEG, PNG, WebP, or AVIF images are allowed.');
-  }
-
-  const cleanBase64 = (params.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
-  const buffer = Buffer.from(cleanBase64, 'base64');
-  if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
-    throw new Error('Banner image must be non-empty and under 5 MB.');
-  }
-
-  const detected = detectImageExtension(buffer, mimeType);
-  if (!detected) {
-    throw new Error('Uploaded file bytes do not match the declared image format.');
-  }
-
-  const objectName = `banner-${crypto.randomUUID()}.${detected.ext}`;
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.storage
-      .from('offer-banners')
-      .upload(objectName, buffer, {
-        contentType: detected.mime,
-        upsert: false,
-      });
-    if (error) {
-      throw new Error(`Supabase Storage upload failed: ${error.message}`);
-    }
-    const { data } = sb.storage.from('offer-banners').getPublicUrl(objectName);
-    return { url: data.publicUrl };
-  }
-
-  fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
-  const resolvedDest = path.resolve(UPLOAD_ROOT, objectName);
-  if (!resolvedDest.startsWith(UPLOAD_ROOT + path.sep)) {
-    throw new Error('Invalid upload destination path.');
-  }
-  fs.writeFileSync(resolvedDest, buffer);
-  return { url: `/uploads/offer-banners/${objectName}` };
-}
-
-// ============================================================================
-// Admin Authentication (Supabase Auth JWT OR Local Scrypt + HMAC Token)
+// Admin Authentication (Firebase Auth ID Token + Local Fallback)
 // ============================================================================
 
 function hashPasscodeScrypt(passcode: string, saltHex: string): Buffer {
@@ -3344,96 +2336,173 @@ function verifyLocalAdminToken(token: string): { sub: string; role: 'super_admin
   }
 }
 
-export function getAdminAuthStatus() {
-  const sbConfigured = isSupabaseServerEnabled();
-  if (sbConfigured) {
-    return {
-      mode: 'supabase' as const,
-      needsFirstRunSetup: false,
-      envPasscodeConfigured: false,
-    };
+interface AdminAuthAttemptBucket {
+  count: number;
+  windowStartMs: number;
+  lockedUntilMs: number;
+}
+
+const ADMIN_AUTH_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_AUTH_LOCKOUT_MS = 15 * 60 * 1000;
+const ADMIN_AUTH_MAX_ATTEMPTS = 5;
+const adminAuthAttemptMap = new Map<string, AdminAuthAttemptBucket>();
+const revokedAdminTokenHashes = new Map<string, number>();
+
+function hashBearerToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function revokeAdminBearerToken(token: string): void {
+  const trimmed = token.trim();
+  if (!trimmed) return;
+  const now = Date.now();
+  for (const [hash, exp] of revokedAdminTokenHashes.entries()) {
+    if (exp <= now) revokedAdminTokenHashes.delete(hash);
   }
-  const envPass = process.env.ADMIN_PASSCODE?.trim();
-  const store = readLocalStore();
-  const hasStoredClaim = Boolean(store.adminCredential?.hash);
+  revokedAdminTokenHashes.set(hashBearerToken(trimmed), now + 24 * 60 * 60 * 1000);
+}
+
+export function isAdminBearerTokenRevoked(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return true;
+  const hash = hashBearerToken(trimmed);
+  const exp = revokedAdminTokenHashes.get(hash);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    revokedAdminTokenHashes.delete(hash);
+    return false;
+  }
+  return true;
+}
+
+function getAuthAttemptKeys(clientIp: string, email?: string): string[] {
+  const cleanIp = (clientIp || 'unknown').trim().slice(0, 80);
+  const keys = [`ip:${cleanIp}`];
+  const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 160);
+  if (cleanEmail) {
+    keys.push(`ip_email:${cleanIp}:${cleanEmail}`);
+  }
+  return keys;
+}
+
+function pruneAuthAttemptMap(now: number) {
+  if (adminAuthAttemptMap.size < 500) return;
+  for (const [k, bucket] of adminAuthAttemptMap.entries()) {
+    if (bucket.lockedUntilMs <= now && now - bucket.windowStartMs > ADMIN_AUTH_WINDOW_MS) {
+      adminAuthAttemptMap.delete(k);
+    }
+  }
+}
+
+export function checkAdminAuthRateLimit(
+  clientIp: string,
+  email?: string
+): { limited: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  pruneAuthAttemptMap(now);
+  let maxRetryMs = 0;
+
+  for (const key of getAuthAttemptKeys(clientIp, email)) {
+    const bucket = adminAuthAttemptMap.get(key);
+    if (!bucket) continue;
+    if (bucket.lockedUntilMs > now) {
+      maxRetryMs = Math.max(maxRetryMs, bucket.lockedUntilMs - now);
+    } else if (now - bucket.windowStartMs > ADMIN_AUTH_WINDOW_MS) {
+      adminAuthAttemptMap.delete(key);
+    }
+  }
+
   return {
-    mode: 'local' as const,
-    needsFirstRunSetup: !envPass && !hasStoredClaim,
-    envPasscodeConfigured: Boolean(envPass),
+    limited: maxRetryMs > 0,
+    retryAfterSeconds: maxRetryMs > 0 ? Math.max(1, Math.ceil(maxRetryMs / 1000)) : 0,
   };
 }
 
-export async function setupLocalAdminPasscode(passcode: string): Promise<{ token: string }> {
-  if (isSupabaseServerEnabled()) {
-    throw new Error('Local setup is disabled while Supabase Authentication is active.');
-  }
-  if (process.env.ADMIN_PASSCODE?.trim()) {
-    throw new Error('ADMIN_PASSCODE is already configured via environment variable.');
-  }
-  const trimmed = passcode.trim();
-  if (trimmed.length < 8) {
-    throw new Error('Admin passcode must be at least 8 characters.');
-  }
+export function recordAdminAuthFailure(
+  clientIp: string,
+  email?: string
+): { limited: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  pruneAuthAttemptMap(now);
+  let maxRetryMs = 0;
 
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    if (store.adminCredential?.hash) {
-      throw new Error('Admin passcode is already initialized. Please sign in.');
+  for (const key of getAuthAttemptKeys(clientIp, email)) {
+    const existing = adminAuthAttemptMap.get(key);
+    if (!existing || (existing.lockedUntilMs <= now && now - existing.windowStartMs > ADMIN_AUTH_WINDOW_MS)) {
+      adminAuthAttemptMap.set(key, {
+        count: 1,
+        windowStartMs: now,
+        lockedUntilMs: 0,
+      });
+      continue;
     }
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = hashPasscodeScrypt(trimmed, salt).toString('hex');
-    store.adminCredential = {
-      salt,
-      hash,
-      updatedAt: new Date().toISOString(),
-    };
-    writeLocalStore(store);
 
-    const token = signLocalAdminToken({
-      sub: 'local-admin',
-      role: 'super_admin',
-      exp: Date.now() + 24 * 60 * 60 * 1000,
-    });
-    return { token };
-  });
+    if (existing.lockedUntilMs > now) {
+      maxRetryMs = Math.max(maxRetryMs, existing.lockedUntilMs - now);
+      continue;
+    }
+
+    existing.count += 1;
+    if (existing.count >= ADMIN_AUTH_MAX_ATTEMPTS) {
+      existing.lockedUntilMs = now + ADMIN_AUTH_LOCKOUT_MS;
+      maxRetryMs = Math.max(maxRetryMs, ADMIN_AUTH_LOCKOUT_MS);
+    }
+  }
+
+  return {
+    limited: maxRetryMs > 0,
+    retryAfterSeconds: maxRetryMs > 0 ? Math.max(1, Math.ceil(maxRetryMs / 1000)) : 0,
+  };
+}
+
+export function clearAdminAuthRateLimit(clientIp: string, email?: string): void {
+  for (const key of getAuthAttemptKeys(clientIp, email)) {
+    adminAuthAttemptMap.delete(key);
+  }
+}
+
+export function sanitizeServerErrorMessage(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 220) {
+    return fallback;
+  }
+  const sensitivePattern =
+    /(firebase|firestore|permission[-_\s]?denied|unauthenticated|credential|service[_\s]?account|projectid|dubai-desert-safari|auth\/|enoent|eacces|econn|stack|syntaxerror|typeerror|referenceerror|sqlite|postgres|admin_passcode|token|secret|node_modules|\/app\/)/i;
+  if (sensitivePattern.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+export function getAdminAuthStatus() {
+  return {
+    available: true,
+    mode: 'firebase' as const,
+    needsFirstRunSetup: false,
+  };
+}
+
+export async function setupLocalAdminPasscode(_passcode: string): Promise<{ token: string }> {
+  throw new Error('Public admin registration is disabled.');
 }
 
 export function verifyLocalAdminLogin(passcode: string): { token: string } {
   const envPass = process.env.ADMIN_PASSCODE?.trim();
   const attempt = passcode.trim();
-  if (!attempt) {
-    throw new Error('Passcode is required.');
+  if (!attempt || !envPass) {
+    throw new Error('Invalid email address or password.');
   }
 
-  if (envPass) {
-    const aBuf = Buffer.from(attempt);
-    const bBuf = Buffer.from(envPass);
-    if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
-      throw new Error('Invalid admin passcode.');
-    }
-    return {
-      token: signLocalAdminToken({
-        sub: 'env-admin',
-        role: 'super_admin',
-        exp: Date.now() + 24 * 60 * 60 * 1000,
-      }),
-    };
-  }
-
-  const store = readLocalStore();
-  if (!store.adminCredential?.salt || !store.adminCredential?.hash) {
-    throw new Error('Admin passcode has not been initialized yet.');
-  }
-
-  const derived = hashPasscodeScrypt(attempt, store.adminCredential.salt);
-  const storedBuf = Buffer.from(store.adminCredential.hash, 'hex');
-  if (derived.length !== storedBuf.length || !crypto.timingSafeEqual(derived, storedBuf)) {
-    throw new Error('Invalid admin passcode.');
+  const aBuf = Buffer.from(attempt);
+  const bBuf = Buffer.from(envPass);
+  if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+    throw new Error('Invalid email address or password.');
   }
 
   return {
     token: signLocalAdminToken({
-      sub: 'local-admin',
+      sub: 'env-admin',
       role: 'super_admin',
       exp: Date.now() + 24 * 60 * 60 * 1000,
     }),
@@ -3447,41 +2516,41 @@ export async function authenticateAdminRequest(
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   if (!match) return null;
   const token = match[1].trim();
-  if (!token) return null;
+  if (!token || isAdminBearerTokenRevoked(token)) return null;
 
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data: userData, error } = await sb.auth.getUser(token);
-    if (error || !userData?.user) return null;
-    const { data: adminRow } = await sb
-      .from('admin_users')
-      .select('user_id, email, role, is_active')
-      .eq('user_id', userData.user.id)
-      .eq('is_active', true)
-      .maybeSingle();
-
-    if (!adminRow) return null;
+  // 1. Primary: Verify Firebase ID token & custom claims
+  const fbAdmin = await verifyFirebaseAdminToken(token);
+  if (fbAdmin) {
     return {
-      id: String(adminRow.user_id),
-      email: String(adminRow.email),
-      role: (adminRow.role as AuthenticatedAdmin['role']) || 'offer_admin',
-      authMode: 'supabase',
+      id: fbAdmin.uid,
+      email: fbAdmin.email,
+      role: fbAdmin.role,
+      authMode: 'firebase',
     };
   }
 
-  const local = verifyLocalAdminToken(token);
-  if (!local) return null;
-  return {
-    id: local.sub,
-    email: 'admin@local-preview',
-    role: local.role,
-    authMode: 'local',
-  };
+  // 2. Optional local HMAC token when ADMIN_PASSCODE env var is configured
+  if (process.env.ADMIN_PASSCODE?.trim()) {
+    const local = verifyLocalAdminToken(token);
+    if (!local) return null;
+    return {
+      id: local.sub,
+      email: 'admin@local-preview',
+      role: local.role,
+      authMode: 'local',
+    };
+  }
+
+  return null;
 }
 
 export function registerOfferApiRoutes(app: import('express').Express) {
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (req.path.startsWith('/admin')) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    }
     next();
   });
 
@@ -3503,10 +2572,10 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         visitorTimers,
         visitorKey,
         dubaiDate: getDubaiDateIso(),
-        realtimeSource: isSupabaseServerEnabled() ? 'supabase' : 'sse',
+        realtimeSource: 'sse',
       });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3519,7 +2588,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const timers = await getOrCreateVisitorOfferTimers(visitorKey, offerIds);
       res.json({ visitorKey, timers });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3550,7 +2619,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await validateOfferSelection({ ...(req.body || {}), visitorKey });
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3576,7 +2645,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       });
       res.status(201).json(result);
     } catch (err) {
-      res.status(409).json({ error: (err as Error).message });
+      res.status(409).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3603,38 +2672,108 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     res.json(getAdminAuthStatus());
   });
 
-  app.post('/api/admin/auth/setup', async (req, res) => {
-    try {
-      const status = getAdminAuthStatus();
-      if (!status.needsFirstRunSetup) {
-        return res.status(409).json({ error: 'Admin access is already configured.' });
-      }
-      const { token } = await setupLocalAdminPasscode(String(req.body?.passcode || ''));
-      res.status(201).json({ token, mode: 'local', role: 'super_admin' });
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+  app.post('/api/admin/auth/setup', (_req, res) => {
+    return res.status(403).json({ error: 'Public admin registration is disabled.' });
+  });
+
+  app.post('/api/admin/auth/precheck', (req, res) => {
+    const clientIp = getRequestClientIp(req);
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const rate = checkAdminAuthRateLimit(clientIp, email);
+    if (rate.limited) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+      });
     }
+    return res.json({ allowed: true });
+  });
+
+  app.post('/api/admin/auth/failure', (req, res) => {
+    const clientIp = getRequestClientIp(req);
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const result = recordAdminAuthFailure(clientIp, email);
+    if (result.limited) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+      });
+    }
+    return res.status(401).json({ error: 'Invalid email address or password.' });
+  });
+
+  app.post('/api/admin/auth/session', async (req, res) => {
+    const clientIp = getRequestClientIp(req);
+    const emailHint = String(req.body?.email || '').trim().toLowerCase();
+    const rate = checkAdminAuthRateLimit(clientIp, emailHint);
+    if (rate.limited) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+      });
+    }
+
+    const admin = await authenticateAdminRequest(req);
+    if (!admin) {
+      const failResult = recordAdminAuthFailure(clientIp, emailHint);
+      if (failResult.limited) {
+        res.setHeader('Retry-After', String(failResult.retryAfterSeconds));
+        return res.status(429).json({
+          error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+        });
+      }
+      return res.status(401).json({ error: 'Invalid email address or password.' });
+    }
+
+    clearAdminAuthRateLimit(clientIp, admin.email || emailHint);
+    return res.json({
+      authenticated: true,
+      email: admin.email,
+      role: admin.role,
+    });
   });
 
   app.post('/api/admin/auth/login', (req, res) => {
+    const clientIp = getRequestClientIp(req);
+    const emailHint = String(req.body?.email || '').trim().toLowerCase();
+    const rate = checkAdminAuthRateLimit(clientIp, emailHint);
+    if (rate.limited) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+      });
+    }
+
     try {
-      if (isSupabaseServerEnabled()) {
-        return res.status(400).json({
-          error: 'Supabase Auth is active; authenticate directly via Supabase email/password.',
+      const { token } = verifyLocalAdminLogin(String(req.body?.passcode || ''));
+      clearAdminAuthRateLimit(clientIp, emailHint);
+      res.json({ token, role: 'super_admin' });
+    } catch {
+      const failResult = recordAdminAuthFailure(clientIp, emailHint);
+      if (failResult.limited) {
+        res.setHeader('Retry-After', String(failResult.retryAfterSeconds));
+        return res.status(429).json({
+          error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
         });
       }
-      const { token } = verifyLocalAdminLogin(String(req.body?.passcode || ''));
-      res.json({ token, mode: 'local', role: 'super_admin' });
-    } catch (err) {
-      res.status(401).json({ error: (err as Error).message });
+      res.status(401).json({ error: 'Invalid email address or password.' });
     }
+  });
+
+  app.post('/api/admin/auth/logout', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (match?.[1]) {
+      revokeAdminBearerToken(match[1]);
+    }
+    res.json({ ok: true });
   });
 
   // Admin Protected Middleware
   const requireAdminRead = async (req: Request, res: Response, next: NextFunction) => {
     const admin = await authenticateAdminRequest(req);
     if (!admin) {
-      return res.status(401).json({ error: 'Admin authentication required.' });
+      return res.status(401).json({ error: 'Authentication required.' });
     }
     (req as Request & { admin?: AuthenticatedAdmin }).admin = admin;
     next();
@@ -3643,10 +2782,10 @@ export function registerOfferApiRoutes(app: import('express').Express) {
   const requireAdminWrite = async (req: Request, res: Response, next: NextFunction) => {
     const admin = await authenticateAdminRequest(req);
     if (!admin) {
-      return res.status(401).json({ error: 'Admin authentication required.' });
+      return res.status(401).json({ error: 'Authentication required.' });
     }
     if (admin.role === 'analyst') {
-      return res.status(403).json({ error: 'Insufficient permissions to modify offers.' });
+      return res.status(403).json({ error: 'You do not have permission to perform this action.' });
     }
     (req as Request & { admin?: AuthenticatedAdmin }).admin = admin;
     next();
@@ -3657,7 +2796,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offers = await getAdminAllOffers();
       res.json({ offers, dubaiDate: getDubaiDateIso() });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to load offers.') });
     }
   });
 
@@ -3667,7 +2806,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await upsertOfferRecord(req.body || {}, undefined, admin?.id);
       res.status(201).json({ offer });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3676,7 +2815,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await upsertOfferRecord(req.body || {}, req.params.id);
       res.json({ offer });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3685,7 +2824,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await updateOfferStatusRecord(req.params.id, req.body?.status);
       res.json({ offer });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3694,7 +2833,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await duplicateOfferRecord(req.params.id);
       res.status(201).json({ offer });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3703,20 +2842,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteOfferRecord(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/admin/offers/upload-banner', requireAdminWrite, async (req, res) => {
-    try {
-      const { mimeType, dataBase64 } = req.body || {};
-      const result = await uploadOfferBannerImage({
-        mimeType: String(mimeType || ''),
-        dataBase64: String(dataBase64 || ''),
-      });
-      res.status(201).json(result);
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3725,7 +2851,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const dashboard = await getAdminAnalyticsDashboard();
       res.json(dashboard);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3735,7 +2861,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await getPromotionSettings();
       res.json({ settings });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3745,7 +2871,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await updatePromotionSettings(req.body || {}, admin?.id);
       res.json({ settings });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3755,7 +2881,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const testimonials = await getAdminAllTestimonials();
       res.json({ testimonials });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3765,7 +2891,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const testimonial = await upsertTestimonialRecord(req.body || {}, undefined, admin?.id);
       res.status(201).json({ testimonial });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3774,7 +2900,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const testimonial = await upsertTestimonialRecord(req.body || {}, req.params.id);
       res.json({ testimonial });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3786,7 +2912,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       );
       res.json({ testimonial });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3795,7 +2921,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteTestimonialRecord(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3809,7 +2935,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const state = await getScratchPublicState(visitorKey);
       res.json(state);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3819,7 +2945,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const state = await revealScratchReward(visitorKey);
       res.status(201).json(state);
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3829,7 +2955,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await validateOfferSelection({ ...(req.body || {}), visitorKey });
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3855,7 +2981,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       });
       res.status(201).json(result);
     } catch (err) {
-      res.status(409).json({ error: (err as Error).message });
+      res.status(409).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3864,7 +2990,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getScratchAdminOverview();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3874,7 +3000,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await updateScratchSettings(req.body || {}, admin?.id);
       res.json({ settings });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3884,7 +3010,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const reward = await upsertScratchReward(req.body || {}, undefined, admin?.id);
       res.status(201).json({ reward });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3893,7 +3019,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const reward = await upsertScratchReward(req.body || {}, req.params.id);
       res.json({ reward });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3902,7 +3028,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteScratchReward(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3916,7 +3042,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await createServerBooking({ ...(req.body || {}), visitorKey });
       res.status(201).json(result);
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3927,7 +3053,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       res.status(result.duplicatePrevented ? 200 : 201).json(result);
     } catch (err) {
       const status = err instanceof InquiryApiError ? err.status : 400;
-      res.status(status).json({ error: (err as Error).message });
+      res.status(status).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3936,7 +3062,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const data = await getPublicApprovedReviews();
       res.json(data);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3947,7 +3073,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       res.status(result.duplicatePrevented ? 200 : 201).json(result);
     } catch (err) {
       const status = err instanceof InquiryApiError ? err.status : 400;
-      res.status(status).json({ error: (err as Error).message });
+      res.status(status).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3956,7 +3082,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getAdminBookingsAndCustomers();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3965,7 +3091,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const booking = await updateAdminBooking(req.params.id, req.body || {});
       res.json({ booking });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3974,7 +3100,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getAdminSupportInquiries();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3983,7 +3109,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const inquiry = await updateAdminSupportInquiry(req.params.id, req.body || {});
       res.json({ inquiry });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3992,7 +3118,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getAdminCustomerReviews();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4002,7 +3128,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       res.status(201).json(result);
     } catch (err) {
       const status = err instanceof InquiryApiError ? err.status : 400;
-      res.status(status).json({ error: (err as Error).message });
+      res.status(status).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4012,7 +3138,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       res.json({ review });
     } catch (err) {
       const status = err instanceof InquiryApiError ? err.status : 400;
-      res.status(status).json({ error: (err as Error).message });
+      res.status(status).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4021,7 +3147,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteAdminCustomerReview(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4040,10 +3166,10 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         packageOverrides,
         siteSettings,
         promotionSettings,
-        realtimeSource: isSupabaseServerEnabled() ? 'supabase' : 'sse',
+        realtimeSource: 'sse',
       });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4055,7 +3181,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       ]);
       res.json({ packages, overrides });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4064,7 +3190,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await upsertPackageOverrideRecord(req.params.id, req.body || {});
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4073,7 +3199,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await getWebsiteSettings();
       res.json({ settings });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4083,7 +3209,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await updateWebsiteSettings(req.body || {}, admin?.id);
       res.json({ settings });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4092,7 +3218,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await getAdminNotifications();
       res.json(result);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4101,7 +3227,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await markAllNotificationsRead();
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4113,7 +3239,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       );
       res.json({ notification });
     } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4122,13 +3248,550 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const report = await getAdminRevenueReport();
       res.json(report);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to load revenue report.') });
+    }
+  });
+
+  app.get('/api/admin/firebase/status', requireAdminRead, async (_req, res) => {
+    const fsDb = getFirebaseAdminFirestore();
+    res.json({
+      cloudSyncConfigured: Boolean(fsDb),
+      sessionVerificationEnabled: true,
+    });
+  });
+
+  app.get('/api/gallery', (_req, res) => {
+    const items = [...readLocalStore().galleryItems]
+      .filter((g) => g.isPublished !== false)
+      .sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
+    res.json({ gallery: items });
+  });
+
+  app.get('/api/admin/gallery', requireAdminRead, (_req, res) => {
+    const items = [...readLocalStore().galleryItems].sort(
+      (a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100)
+    );
+    res.json({ gallery: items });
+  });
+
+  app.post('/api/admin/gallery', requireAdminWrite, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const item = await withStoreLock(async () => {
+        const store = readLocalStore();
+        const id = String(body.id || `gal_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`).trim();
+        const nowIso = new Date().toISOString();
+        const record: ManagedGalleryAsset = {
+          id,
+          src: String(body.src || '').trim(),
+          fallbackGradient: 'linear-gradient(135deg, #24160E 0%, #A95022 50%, #F0B66B 100%)',
+          alt: String(body.alt || '').trim().slice(0, 240),
+          title: String(body.caption || body.alt || 'Desert Photo').trim().slice(0, 240),
+          caption: String(body.caption || '').trim().slice(0, 280),
+          category: (body.category || 'landscapes') as ManagedGalleryAsset['category'],
+          aspect: 'landscape',
+          sortOrder: Math.max(1, Number(body.sortOrder) || 100),
+          isPublished: body.isPublished !== false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        if (!isValidSafeAssetOrHttpUrl(record.src)) {
+          throw new Error('Gallery image URL must be a valid https://, http://, or / path.');
+        }
+        const idx = store.galleryItems.findIndex((g) => g.id === id);
+        if (idx === -1) store.galleryItems.unshift(record);
+        else store.galleryItems[idx] = { ...store.galleryItems[idx], ...record };
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+        return record;
+      });
+      res.status(201).json({ item });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.delete('/api/admin/gallery/:id', requireAdminWrite, async (req, res) => {
+    try {
+      await withStoreLock(async () => {
+        const store = readLocalStore();
+        store.galleryItems = store.galleryItems.filter((g) => g.id !== req.params.id);
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.get('/api/admin/payments', requireAdminRead, (_req, res) => {
+    const payments = [...readLocalStore().paymentRecords].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    res.json({ payments });
+  });
+
+  app.get('/api/admin/activity-logs', requireAdminRead, (_req, res) => {
+    const logs = [...readLocalStore().activityLogs].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    res.json({ logs: logs.slice(0, 200) });
+  });
+
+  app.post('/api/admin/activity-logs', requireAdminWrite, async (req, res) => {
+    try {
+      const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
+      const body = req.body || {};
+      const log: AdminActivityLog = {
+        id: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        actorUid: admin?.id || 'admin',
+        actorEmail: admin?.email || 'admin',
+        action: String(body.action || 'admin_action').slice(0, 80),
+        targetCollection: String(body.targetCollection || 'system').slice(0, 80),
+        targetId: body.targetId ? String(body.targetId).slice(0, 128) : null,
+        summary: String(body.summary || '').slice(0, 500),
+        createdAt: new Date().toISOString(),
+      };
+      await withStoreLock(async () => {
+        const store = readLocalStore();
+        store.activityLogs.unshift(log);
+        store.activityLogs = store.activityLogs.slice(0, 500);
+        writeLocalStore(store);
+      });
+      res.status(201).json({ log });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  // ============================================================================
+  // Real-Time Customer Support Live Chat & Admin Inbox Endpoints
+  // ============================================================================
+
+  const SUPPORT_FIRST_MESSAGE_AUTO_ACK =
+    "Thanks for reaching out! We've received your message. Our team will reply as soon as possible.";
+  const VALID_LIVE_CHAT_STATUSES: SupportChatStatus[] = ['open', 'pending', 'resolved'];
+
+  const getCallerVisitorKey = (req: Request): string => {
+    const cookies = parseCookies(req.headers.cookie);
+    const explicit = sanitizeVisitorKey(req.body?.visitorKey ?? req.query?.visitorKey);
+    const cookieKey = sanitizeVisitorKey(cookies['ddst_vid']);
+    return explicit || cookieKey || '';
+  };
+
+  const toConversationHeader = (conv: LocalSupportConversation): SupportConversationRecord => {
+    const { messages: _msgs, ...header } = conv;
+    return header;
+  };
+
+  app.get('/api/support-status', async (_req, res) => {
+    try {
+      const settings = await getWebsiteSettings();
+      res.json({ supportOnline: settings.supportOnline !== false });
+    } catch {
+      res.json({ supportOnline: true });
+    }
+  });
+
+  app.post('/api/support-conversations/start', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const customerName = String(body.customerName || '').trim().slice(0, 120);
+      const customerEmail = String(body.customerEmail || '').trim().slice(0, 160);
+      const requestedId = String(body.conversationId || '').trim().slice(0, 120);
+      const ownerUid = body.ownerUid ? String(body.ownerUid).trim().slice(0, 128) : null;
+
+      if (customerName.length < 2) {
+        return res.status(400).json({ error: 'Please enter your full name.' });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i.test(customerEmail)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+
+      const visitorKey =
+        sanitizeVisitorKey(body.visitorKey) || resolveVisitorKey(req, res, body.visitorKey);
+      const secureSuffix = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      res.setHeader(
+        'Set-Cookie',
+        `ddst_vid=${encodeURIComponent(visitorKey)}; Path=/; Max-Age=31536000; SameSite=Lax${secureSuffix}`
+      );
+
+      const settings = await getWebsiteSettings();
+      const result = await withStoreLock(async () => {
+        const store = readLocalStore();
+        const nowIso = new Date().toISOString();
+
+        let existing: LocalSupportConversation | undefined;
+        if (requestedId) {
+          const candidate = store.supportConversations.find((c) => c.id === requestedId);
+          if (candidate && candidate.visitorKey === visitorKey) {
+            existing = candidate;
+          }
+        }
+
+        if (existing) {
+          existing.customerName = customerName;
+          existing.customerEmail = customerEmail;
+          if (ownerUid && !existing.ownerUid) existing.ownerUid = ownerUid;
+          existing.updatedAt = nowIso;
+          writeLocalStore(store);
+          broadcastOffersUpdated();
+          return { conversation: existing, messages: existing.messages || [] };
+        }
+
+        const newId = `conv_${crypto.randomBytes(14).toString('hex')}`;
+        const created: LocalSupportConversation = {
+          id: newId,
+          ownerUid,
+          visitorKey,
+          customerName,
+          customerEmail,
+          topic: 'Support',
+          status: 'open',
+          lastMessageText: '',
+          lastSender: 'customer',
+          unreadByAdmin: false,
+          unreadCount: 0,
+          ackSent: false,
+          customerTypingAt: null,
+          agentTypingAt: null,
+          customerLastSeenAt: nowIso,
+          adminLastSeenAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          messages: [],
+        };
+
+        store.supportConversations.unshift(created);
+        store.supportConversations = store.supportConversations.slice(0, 500);
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+        return { conversation: created, messages: created.messages };
+      });
+
+      res.status(201).json({
+        conversation: toConversationHeader(result.conversation),
+        messages: result.messages,
+        visitorKey,
+        supportOnline: settings.supportOnline !== false,
+      });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.get('/api/support-conversations/:id', async (req, res) => {
+    try {
+      const callerKey = getCallerVisitorKey(req);
+      const settings = await getWebsiteSettings();
+      const store = readLocalStore();
+      const conv = store.supportConversations.find((c) => c.id === req.params.id);
+      if (!conv) {
+        return res.status(404).json({ error: 'Support conversation not found.' });
+      }
+      if (!callerKey || conv.visitorKey !== callerKey) {
+        return res.status(403).json({ error: 'Private conversation access denied.' });
+      }
+      res.json({
+        conversation: toConversationHeader(conv),
+        messages: conv.messages || [],
+        supportOnline: settings.supportOnline !== false,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.post('/api/support-conversations/:id/messages', async (req, res) => {
+    try {
+      const callerKey = getCallerVisitorKey(req);
+      const text = String(req.body?.text || '').trim().slice(0, 2000);
+      if (!text) {
+        return res.status(400).json({ error: 'Please enter a message.' });
+      }
+
+      const result = await withStoreLock(async () => {
+        const store = readLocalStore();
+        const conv = store.supportConversations.find((c) => c.id === req.params.id);
+        if (!conv) {
+          throw Object.assign(new Error('Support conversation not found.'), { statusCode: 404 });
+        }
+        if (!callerKey || conv.visitorKey !== callerKey) {
+          throw Object.assign(new Error('Private conversation access denied.'), { statusCode: 403 });
+        }
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const msgId = `msg_${nowMs}_${crypto.randomBytes(3).toString('hex')}`;
+        const customerMsg: SupportMessage = {
+          id: msgId,
+          conversationId: conv.id,
+          sender: 'customer',
+          text,
+          timestamp: nowIso,
+          status: 'delivered',
+          deliveredAt: nowIso,
+        };
+        conv.messages = [...(conv.messages || []), customerMsg];
+        conv.customerTypingAt = null;
+        conv.unreadByAdmin = true;
+        conv.unreadCount = Math.max(0, Number(conv.unreadCount) || 0) + 1;
+        conv.status = conv.status === 'resolved' ? 'open' : (conv.status || 'open');
+        if (!['open', 'pending', 'resolved'].includes(String(conv.status))) {
+          conv.status = 'open';
+        }
+        conv.lastMessageText = text;
+        conv.lastSender = 'customer';
+        conv.updatedAt = nowIso;
+
+        let autoAckSent = false;
+        if (!conv.ackSent) {
+          conv.ackSent = true;
+          autoAckSent = true;
+          const ackIso = new Date(nowMs + 10).toISOString();
+          const ackMsg: SupportMessage = {
+            id: `msg_${nowMs + 10}_ack`,
+            conversationId: conv.id,
+            sender: 'agent',
+            text: SUPPORT_FIRST_MESSAGE_AUTO_ACK,
+            timestamp: ackIso,
+            status: 'delivered',
+            deliveredAt: ackIso,
+            isAutoAck: true,
+          };
+          conv.messages.push(ackMsg);
+        }
+
+        appendLocalNotification(store, {
+          type: 'support',
+          title: `New live message from ${conv.customerName}`,
+          message: `${conv.customerEmail}: "${text.slice(0, 140)}"`,
+          relatedId: conv.id,
+        });
+
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+        return { conversation: conv, messages: conv.messages, autoAckSent };
+      });
+
+      res.status(201).json({
+        conversation: toConversationHeader(result.conversation),
+        messages: result.messages,
+        autoAckSent: result.autoAckSent,
+      });
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || 400;
+      res.status(code).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.post('/api/support-conversations/:id/typing', async (req, res) => {
+    try {
+      const callerKey = getCallerVisitorKey(req);
+      const isTyping = Boolean(req.body?.isTyping);
+      await withStoreLock(async () => {
+        const store = readLocalStore();
+        const conv = store.supportConversations.find((c) => c.id === req.params.id);
+        if (!conv) {
+          throw Object.assign(new Error('Support conversation not found.'), { statusCode: 404 });
+        }
+        if (!callerKey || conv.visitorKey !== callerKey) {
+          throw Object.assign(new Error('Private conversation access denied.'), { statusCode: 403 });
+        }
+        conv.customerTypingAt = isTyping ? new Date().toISOString() : null;
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || 400;
+      res.status(code).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.post('/api/support-conversations/:id/seen', async (req, res) => {
+    try {
+      const callerKey = getCallerVisitorKey(req);
+      const updated = await withStoreLock(async () => {
+        const store = readLocalStore();
+        const conv = store.supportConversations.find((c) => c.id === req.params.id);
+        if (!conv) {
+          throw Object.assign(new Error('Support conversation not found.'), { statusCode: 404 });
+        }
+        if (!callerKey || conv.visitorKey !== callerKey) {
+          throw Object.assign(new Error('Private conversation access denied.'), { statusCode: 403 });
+        }
+        const nowIso = new Date().toISOString();
+        let changed = false;
+        conv.messages = (conv.messages || []).map((m) => {
+          if (m.sender === 'agent' && m.status !== 'seen') {
+            changed = true;
+            return { ...m, status: 'seen', seenAt: nowIso };
+          }
+          return m;
+        });
+        conv.customerLastSeenAt = nowIso;
+        if (changed) {
+          writeLocalStore(store);
+          broadcastOffersUpdated();
+        }
+        return { conversation: toConversationHeader(conv), messages: conv.messages };
+      });
+      res.json(updated);
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || 400;
+      res.status(code).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.get('/api/admin/support-conversations', requireAdminRead, async (_req, res) => {
+    try {
+      const settings = await getWebsiteSettings();
+      const store = readLocalStore();
+      const conversations = [...(store.supportConversations || [])].sort((a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt)
+      );
+      const totalUnreadCount = conversations.reduce(
+        (sum, c) => sum + (Number(c.unreadCount) || (c.unreadByAdmin ? 1 : 0)),
+        0
+      );
+      res.json({
+        conversations,
+        supportOnline: settings.supportOnline !== false,
+        totalUnreadCount,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.post('/api/admin/support-conversations/:id/reply', requireAdminWrite, async (req, res) => {
+    try {
+      const text = String(req.body?.text || '').trim().slice(0, 2000);
+      if (!text) {
+        return res.status(400).json({ error: 'Reply text cannot be empty.' });
+      }
+      const requestedStatus = String(req.body?.status || '').trim() as SupportChatStatus;
+      const result = await withStoreLock(async () => {
+        const store = readLocalStore();
+        const conv = store.supportConversations.find((c) => c.id === req.params.id);
+        if (!conv) {
+          throw Object.assign(new Error('Support conversation not found.'), { statusCode: 404 });
+        }
+        const nowIso = new Date().toISOString();
+        const msg: SupportMessage = {
+          id: `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          conversationId: conv.id,
+          sender: 'agent',
+          text,
+          timestamp: nowIso,
+          status: 'delivered',
+          deliveredAt: nowIso,
+        };
+        conv.messages = [
+          ...(conv.messages || []).map((m) =>
+            m.sender === 'customer' && m.status !== 'seen'
+              ? { ...m, status: 'seen' as const, seenAt: nowIso }
+              : m
+          ),
+          msg,
+        ];
+        conv.unreadByAdmin = false;
+        conv.unreadCount = 0;
+        conv.agentTypingAt = null;
+        conv.adminLastSeenAt = nowIso;
+        conv.lastMessageText = text;
+        conv.lastSender = 'agent';
+        conv.status = VALID_LIVE_CHAT_STATUSES.includes(requestedStatus)
+          ? requestedStatus
+          : conv.status === 'resolved'
+          ? 'open'
+          : (conv.status || 'open');
+        conv.updatedAt = nowIso;
+
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+        return conv;
+      });
+
+      res.status(201).json({ conversation: result, messages: result.messages });
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || 400;
+      res.status(code).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.patch('/api/admin/support-conversations/:id', requireAdminWrite, async (req, res) => {
+    try {
+      const rawStatus = req.body?.status ? String(req.body.status).trim() : '';
+      const markSeen = Boolean(req.body?.markSeen);
+      const updated = await withStoreLock(async () => {
+        const store = readLocalStore();
+        const conv = store.supportConversations.find((c) => c.id === req.params.id);
+        if (!conv) {
+          throw Object.assign(new Error('Support conversation not found.'), { statusCode: 404 });
+        }
+        const nowIso = new Date().toISOString();
+        if (VALID_LIVE_CHAT_STATUSES.includes(rawStatus as SupportChatStatus)) {
+          conv.status = rawStatus as SupportChatStatus;
+        }
+        if (markSeen) {
+          conv.unreadByAdmin = false;
+          conv.unreadCount = 0;
+          conv.adminLastSeenAt = nowIso;
+          conv.messages = (conv.messages || []).map((m) =>
+            m.sender === 'customer' && m.status !== 'seen'
+              ? { ...m, status: 'seen' as const, seenAt: nowIso }
+              : m
+          );
+        }
+        conv.updatedAt = nowIso;
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+        return conv;
+      });
+      res.json({ conversation: updated, messages: updated.messages });
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || 400;
+      res.status(code).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.post('/api/admin/support-conversations/:id/typing', requireAdminWrite, async (req, res) => {
+    try {
+      const isTyping = Boolean(req.body?.isTyping);
+      await withStoreLock(async () => {
+        const store = readLocalStore();
+        const conv = store.supportConversations.find((c) => c.id === req.params.id);
+        if (!conv) {
+          throw Object.assign(new Error('Support conversation not found.'), { statusCode: 404 });
+        }
+        conv.agentTypingAt = isTyping ? new Date().toISOString() : null;
+        writeLocalStore(store);
+        broadcastOffersUpdated();
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || 400;
+      res.status(code).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+    }
+  });
+
+  app.put('/api/admin/support-status', requireAdminWrite, async (req, res) => {
+    try {
+      const supportOnline = Boolean(req.body?.supportOnline);
+      const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
+      const next = await updateWebsiteSettings({ supportOnline }, admin?.id);
+      res.json({ supportOnline: next.supportOnline !== false });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 }
 
 // ============================================================================
-// Bookings & Support CRM Implementation (Supabase + Local Store)
+// Bookings & Support CRM Implementation (Firebase + Local Store)
 // ============================================================================
 
 const VALID_BOOKING_STATUSES: BookingOrderStatus[] = [
@@ -4198,90 +3861,6 @@ function generateInquiryReference(seedId?: string, createdAt?: string): string {
     ? seedId.replace(/-/g, '').slice(0, 6).toUpperCase()
     : crypto.randomBytes(3).toString('hex').toUpperCase();
   return `INQ-${datePart}-${suffix}`;
-}
-
-function mapSupabaseBooking(row: Record<string, unknown>): BookingRecord {
-  const rawAddons = Array.isArray(row.selected_addons) ? row.selected_addons : [];
-  const selectedAddOns: BookingAddOnItem[] = rawAddons.map((item) => {
-    const rec = item as Record<string, unknown>;
-    return {
-      id: String(rec.id || ''),
-      name: String(rec.name || ''),
-      priceAed: Number(rec.priceAed ?? rec.price_aed ?? 0),
-    };
-  });
-
-  return {
-    id: String(row.id),
-    bookingReference: String(row.booking_reference),
-    packageId: String(row.package_id),
-    packageName: String(row.package_name),
-    travelDate: String(row.travel_date),
-    preferredTime: String(row.preferred_time || ''),
-    adults: Number(row.adults || 1),
-    smallChildren: Number(row.small_children || 0),
-    olderChildren: Number(row.older_children || 0),
-    privateVehicle: Boolean(row.private_vehicle),
-    vehiclesCount: Number(row.vehicles_count || 1),
-    selectedAddOns,
-    pickupLocation: String(row.pickup_location || ''),
-    pickupDetails: String(row.pickup_details || ''),
-    specialRequests: String(row.special_requests || ''),
-    customerName: String(row.customer_name || ''),
-    customerPhone: String(row.customer_phone || ''),
-    customerEmail: String(row.customer_email || ''),
-    originalAmountAed: Number(row.original_amount_aed || 0),
-    packageDiscountAed: Number(row.package_discount_aed || 0),
-    promoDiscountAed: Number(row.promo_discount_aed || 0),
-    finalAmountAed: Number(row.final_amount_aed || 0),
-    appliedOfferId: row.applied_offer_id ? String(row.applied_offer_id) : null,
-    appliedOfferTitle: row.applied_offer_title ? String(row.applied_offer_title) : null,
-    couponCode: row.coupon_code ? String(row.coupon_code) : null,
-    scratchClaimId: row.scratch_claim_id ? String(row.scratch_claim_id) : null,
-    bookingStatus: (VALID_BOOKING_STATUSES.includes(row.booking_status as BookingOrderStatus)
-      ? row.booking_status
-      : 'pending') as BookingOrderStatus,
-    paymentStatus: (VALID_PAYMENT_STATUSES.includes(row.payment_status as BookingPaymentStatus)
-      ? row.payment_status
-      : 'unpaid') as BookingPaymentStatus,
-    paymentMethod: (VALID_PAYMENT_METHODS.includes(row.payment_method as BookingPaymentMethod)
-      ? row.payment_method
-      : 'pay_on_pickup') as BookingPaymentMethod,
-    bookingChannel:
-      row.booking_channel === 'whatsapp_inquiry' ||
-      (row.booking_channel === undefined && Boolean(row.whatsapp_dispatched))
-        ? 'whatsapp_inquiry'
-        : 'direct_request',
-    clientRequestId: row.client_request_id ? String(row.client_request_id) : null,
-    visitorKey: row.visitor_key ? String(row.visitor_key) : null,
-    adminNotes: String(row.admin_notes || ''),
-    whatsappDispatched: Boolean(row.whatsapp_dispatched),
-    createdAt: String(row.created_at || new Date().toISOString()),
-    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-  };
-}
-
-function mapSupabaseSupportInquiry(row: Record<string, unknown>): SupportInquiryRecord {
-  const id = String(row.id);
-  const createdAt = String(row.created_at || new Date().toISOString());
-  return {
-    id,
-    inquiryReference: row.inquiry_reference
-      ? String(row.inquiry_reference)
-      : generateInquiryReference(id, createdAt),
-    source: row.source === 'contact' ? 'contact' : 'support',
-    customerName: String(row.customer_name || ''),
-    customerEmail: String(row.customer_email || ''),
-    customerPhone: String(row.customer_phone || ''),
-    topic: String(row.topic || 'General Inquiry'),
-    message: String(row.message || ''),
-    status: (VALID_SUPPORT_STATUSES.includes(row.status as SupportInquiryStatus)
-      ? row.status
-      : 'new') as SupportInquiryStatus,
-    adminReply: String(row.admin_reply || ''),
-    createdAt,
-    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-  };
 }
 
 function generateBookingReference(): string {
@@ -4374,52 +3953,26 @@ export async function createServerBooking(params: {
     : {};
   const visitorExpiries = timersToExpiryMap(visitorTimers);
 
-  const sb = getSupabaseAdminClient();
   if (clientRequestId) {
-    if (sb) {
-      const { data: existingRow } = await sb
-        .from('bookings')
-        .select('*')
-        .eq('client_request_id', clientRequestId)
-        .maybeSingle();
-      if (existingRow) {
-        const existingPricing = calculateBookingPrice({
-          pkg,
-          adults,
-          children,
-          childrenAges,
-          privateVehicle,
-          addOnIds: normalizedAddOnIds,
-          offers: [],
-          referenceDateIso: travelDate,
-        });
-        return {
-          booking: mapSupabaseBooking(existingRow as Record<string, unknown>),
-          pricing: existingPricing,
-          deduplicated: true,
-        };
-      }
-    } else {
-      const existingLocal = readLocalStore().bookings.find(
-        (b) => b.clientRequestId && b.clientRequestId === clientRequestId
-      );
-      if (existingLocal) {
-        const existingPricing = calculateBookingPrice({
-          pkg,
-          adults,
-          children,
-          childrenAges,
-          privateVehicle,
-          addOnIds: normalizedAddOnIds,
-          offers: [],
-          referenceDateIso: travelDate,
-        });
-        return {
-          booking: existingLocal,
-          pricing: existingPricing,
-          deduplicated: true,
-        };
-      }
+    const existingLocal = readLocalStore().bookings.find(
+      (b) => b.clientRequestId && b.clientRequestId === clientRequestId
+    );
+    if (existingLocal) {
+      const existingPricing = calculateBookingPrice({
+        pkg,
+        adults,
+        children,
+        childrenAges,
+        privateVehicle,
+        addOnIds: normalizedAddOnIds,
+        offers: [],
+        referenceDateIso: travelDate,
+      });
+      return {
+        booking: existingLocal,
+        pricing: existingPricing,
+        deduplicated: true,
+      };
     }
   }
 
@@ -4484,57 +4037,6 @@ export async function createServerBooking(params: {
   const nowIso = new Date().toISOString();
   const originalGrossAed = pricing.originalTotalAed + pricing.addOnsTotalAed;
 
-  if (sb) {
-    const insertRow: Record<string, unknown> = {
-      booking_reference: bookingReference,
-      package_id: pkg.id,
-      package_name: pkg.name,
-      travel_date: travelDate,
-      preferred_time: String(params.preferredTime || pkg.pickupTiming || '').slice(0, 120),
-      adults,
-      small_children: smallChildren,
-      older_children: olderChildren,
-      private_vehicle: pricing.isFixedPackage ? true : privateVehicle,
-      vehicles_count: pricing.vehiclesCount,
-      selected_addons: selectedAddOns,
-      pickup_location: pickupLocation,
-      pickup_details: String(params.pickupDetails || '').trim().slice(0, 240),
-      special_requests: String(params.specialRequests || '').trim().slice(0, 800),
-      customer_name: customerName,
-      customer_phone: customerPhone,
-      customer_email: customerEmail,
-      original_amount_aed: originalGrossAed,
-      package_discount_aed: pricing.packageDiscountAed,
-      promo_discount_aed: pricing.promotionalSavingsAed,
-      final_amount_aed: pricing.finalTotalAed,
-      applied_offer_id: pricing.appliedOfferId,
-      applied_offer_title: pricing.appliedOfferTitle,
-      coupon_code: pricing.appliedCouponCode || (cleanCoupon || null),
-      scratch_claim_id: scratchMatch.claim?.id || null,
-      booking_status: 'pending',
-      payment_status: 'unpaid',
-      payment_method: 'pay_on_pickup',
-      booking_channel: bookingChannel,
-      client_request_id: clientRequestId || null,
-      visitor_key: params.visitorKey || null,
-      admin_notes: '',
-      whatsapp_dispatched: whatsappDispatched,
-    };
-
-    const { data, error } = await sb
-      .from('bookings')
-      .insert(insertRow)
-      .select('*')
-      .single();
-    if (error || !data) {
-      throw new Error(error?.message || 'Unable to save booking record.');
-    }
-    return {
-      booking: mapSupabaseBooking(data as Record<string, unknown>),
-      pricing,
-    };
-  }
-
   const booking = await withStoreLock(async () => {
     const store = readLocalStore();
     const record: BookingRecord = {
@@ -4576,6 +4078,21 @@ export async function createServerBooking(params: {
       updatedAt: nowIso,
     };
     store.bookings.unshift(record);
+    store.paymentRecords.unshift({
+      id: `pay_${record.id}`,
+      bookingId: record.id,
+      bookingReference: record.bookingReference,
+      customerName: record.customerName,
+      customerEmail: record.customerEmail,
+      amountAed: record.finalAmountAed,
+      discountAed: record.packageDiscountAed + record.promoDiscountAed,
+      paymentMethod: record.paymentMethod,
+      paymentStatus: record.paymentStatus,
+      recordedBy: 'system',
+      paidAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
     appendLocalNotification(store, {
       type: 'booking',
       title: `New ${bookingChannel === 'whatsapp_inquiry' ? 'WhatsApp' : 'Direct'} booking ${bookingReference}`,
@@ -4586,6 +4103,39 @@ export async function createServerBooking(params: {
     broadcastOffersUpdated();
     return record;
   });
+
+  // Also persist to Firestore via Admin SDK if service credentials are available
+  const fsDb = getFirebaseAdminFirestore();
+  if (fsDb) {
+    try {
+      await fsDb.collection('bookings').doc(booking.id).set(booking, { merge: true });
+      await fsDb
+        .collection('payment_records')
+        .doc(`pay_${booking.id}`)
+        .set(
+          {
+            id: `pay_${booking.id}`,
+            bookingId: booking.id,
+            bookingReference: booking.bookingReference,
+            customerName: booking.customerName,
+            customerEmail: booking.customerEmail,
+            amountAed: booking.finalAmountAed,
+            discountAed: booking.packageDiscountAed + booking.promoDiscountAed,
+            paymentMethod: booking.paymentMethod,
+            paymentStatus: booking.paymentStatus,
+            recordedBy: 'server',
+            paidAt: null,
+            createdAt: booking.createdAt,
+            updatedAt: booking.updatedAt || booking.createdAt,
+          },
+          { merge: true }
+        );
+    } catch {
+      if (process.env.NODE_ENV !== 'production') {
+        console.warn('[Booking Sync] Remote sync deferred.');
+      }
+    }
+  }
 
   return { booking, pricing };
 }
@@ -4634,22 +4184,9 @@ function aggregateCustomersFromBookings(bookings: BookingRecord[]): CustomerSumm
 }
 
 export async function getAdminBookingsAndCustomers() {
-  const sb = getSupabaseAdminClient();
   let bookings: BookingRecord[] = [];
 
-  if (sb) {
-    const { data, error } = await sb
-      .from('bookings')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(500);
-    if (error) {
-      throw new Error(error.message);
-    }
-    bookings = (data || []).map((row) => mapSupabaseBooking(row as Record<string, unknown>));
-  } else {
-    bookings = [...readLocalStore().bookings].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }
+  bookings = [...readLocalStore().bookings].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const customers = aggregateCustomersFromBookings(bookings);
   const nonCancelled = bookings.filter((b) => b.bookingStatus !== 'cancelled');
@@ -4708,20 +4245,6 @@ export async function updateAdminBooking(
     updates.admin_notes = String(patch.adminNotes).slice(0, 1000);
   }
 
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('bookings')
-      .update(updates)
-      .eq('id', cleanId)
-      .select('*')
-      .single();
-    if (error || !data) {
-      throw new Error(error?.message || 'Booking record not found.');
-    }
-    return mapSupabaseBooking(data as Record<string, unknown>);
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const idx = store.bookings.findIndex((b) => b.id === cleanId);
@@ -4736,6 +4259,28 @@ export async function updateAdminBooking(
       updatedAt: new Date().toISOString(),
     };
     store.bookings[idx] = next;
+    const payId = `pay_${next.id}`;
+    const pIdx = store.paymentRecords.findIndex((p) => p.id === payId || p.bookingId === next.id);
+    const payEntry: PaymentRecord = {
+      id: payId,
+      bookingId: next.id,
+      bookingReference: next.bookingReference,
+      customerName: next.customerName,
+      customerEmail: next.customerEmail,
+      amountAed: next.finalAmountAed,
+      discountAed: (next.packageDiscountAed || 0) + (next.promoDiscountAed || 0),
+      paymentMethod: next.paymentMethod,
+      paymentStatus: next.paymentStatus,
+      recordedBy: 'admin',
+      paidAt:
+        next.paymentStatus === 'paid' || next.paymentStatus === 'deposit_paid'
+          ? new Date().toISOString()
+          : null,
+      createdAt: next.createdAt,
+      updatedAt: next.updatedAt,
+    };
+    if (pIdx === -1) store.paymentRecords.unshift(payEntry);
+    else store.paymentRecords[pIdx] = { ...store.paymentRecords[pIdx], ...payEntry };
     writeLocalStore(store);
     broadcastOffersUpdated();
     return next;
@@ -4835,68 +4380,6 @@ export async function createSupportInquiry(
 
   const nowIso = new Date().toISOString();
   const dedupeWindowCutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-  const sb = getSupabaseAdminClient();
-
-  if (sb) {
-    if (clientRequestId) {
-      const { data: existingByReq } = await sb
-        .from('support_inquiries')
-        .select('*')
-        .eq('client_request_id', clientRequestId)
-        .maybeSingle();
-      if (existingByReq) {
-        return {
-          inquiry: mapSupabaseSupportInquiry(existingByReq as Record<string, unknown>),
-          duplicatePrevented: true,
-        };
-      }
-    }
-
-    if (source === 'contact') {
-      const { data: recentDup } = await sb
-        .from('support_inquiries')
-        .select('id, inquiry_reference, created_at')
-        .eq('submitted_hash', submittedHash)
-        .gte('created_at', dedupeWindowCutoffIso)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (recentDup) {
-        const ref = recentDup.inquiry_reference
-          ? String(recentDup.inquiry_reference)
-          : generateInquiryReference(String(recentDup.id), String(recentDup.created_at));
-        throw new InquiryApiError(
-          `This inquiry was already submitted (Reference: ${ref}). Our team has received your message.`,
-          409
-        );
-      }
-    }
-
-    const inquiryReference = generateInquiryReference();
-    const { data, error } = await sb
-      .from('support_inquiries')
-      .insert({
-        inquiry_reference: inquiryReference,
-        source,
-        customer_name: customerName,
-        customer_email: customerEmail,
-        customer_phone: customerPhone,
-        topic,
-        message,
-        status: 'new',
-        admin_reply: '',
-        submitted_hash: submittedHash,
-        client_request_id: clientRequestId || null,
-      })
-      .select('*')
-      .single();
-    if (error || !data) {
-      throw new InquiryApiError(error?.message || 'Unable to save inquiry.', 400);
-    }
-    const mapped = mapSupabaseSupportInquiry(data as Record<string, unknown>);
-    broadcastOffersUpdated();
-    return { inquiry: mapped };
-  }
 
   return withStoreLock(async () => {
     const store = readLocalStore();
@@ -4958,27 +4441,14 @@ export async function createSupportInquiry(
 }
 
 export async function getAdminSupportInquiries() {
-  const sb = getSupabaseAdminClient();
   let inquiries: SupportInquiryRecord[] = [];
 
-  if (sb) {
-    const { data, error } = await sb
-      .from('support_inquiries')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(300);
-    if (error) {
-      throw new Error(error.message);
-    }
-    inquiries = (data || []).map((row) => mapSupabaseSupportInquiry(row as Record<string, unknown>));
-  } else {
-    inquiries = [...readLocalStore().supportInquiries]
-      .map((item) => ({
-        ...item,
-        inquiryReference: item.inquiryReference || generateInquiryReference(item.id, item.createdAt),
-      }))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }
+  inquiries = [...readLocalStore().supportInquiries]
+    .map((item) => ({
+      ...item,
+      inquiryReference: item.inquiryReference || generateInquiryReference(item.id, item.createdAt),
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   return {
     inquiries,
@@ -5002,21 +4472,6 @@ export async function updateAdminSupportInquiry(
   }
   if (patch.adminReply !== undefined) {
     updates.admin_reply = String(patch.adminReply).slice(0, 2000);
-  }
-
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('support_inquiries')
-      .update(updates)
-      .eq('id', cleanId)
-      .select('*')
-      .single();
-    if (error || !data) {
-      throw new Error(error?.message || 'Inquiry record not found.');
-    }
-    broadcastOffersUpdated();
-    return mapSupabaseSupportInquiry(data as Record<string, unknown>);
   }
 
   return withStoreLock(async () => {
@@ -5043,43 +4498,12 @@ export async function updateAdminSupportInquiry(
 }
 
 // ============================================================================
-// Customer Reviews Moderation, Import & Public Read (Supabase + Local Store)
+// Customer Reviews Moderation, Import & Public Read (Firebase + Local Store)
 // ============================================================================
 
 const VALID_REVIEW_SOURCES: CustomerReviewSource[] = ['company', 'google'];
 const VALID_REVIEW_STATUSES: CustomerReviewStatus[] = ['pending', 'approved', 'rejected'];
 const MAX_FEATURED_REVIEWS = 5;
-
-function mapSupabaseCustomerReview(row: Record<string, unknown>): CustomerReview {
-  const srcRaw = String(row.source || 'company');
-  const statusRaw = String(row.status || 'pending');
-  const submittedAt = String(row.submitted_at || row.created_at || new Date().toISOString());
-  return {
-    id: String(row.id),
-    customerName: String(row.customer_name || ''),
-    customerLocation: row.customer_location ? String(row.customer_location) : undefined,
-    source: (VALID_REVIEW_SOURCES.includes(srcRaw as CustomerReviewSource)
-      ? srcRaw
-      : 'company') as CustomerReviewSource,
-    status: (VALID_REVIEW_STATUSES.includes(statusRaw as CustomerReviewStatus)
-      ? statusRaw
-      : 'pending') as CustomerReviewStatus,
-    isFeatured: Boolean(row.is_featured),
-    rating: Math.min(5, Math.max(1, Math.round(Number(row.rating) || 5))),
-    reviewText: String(row.review_text || ''),
-    bookingReference: row.booking_reference ? String(row.booking_reference) : undefined,
-    packageId: row.package_id ? String(row.package_id) : undefined,
-    packageName: row.package_name ? String(row.package_name) : undefined,
-    travelDate: row.travel_date ? String(row.travel_date) : undefined,
-    travelerType: row.traveler_type ? String(row.traveler_type) : undefined,
-    photoUrl: row.photo_url ? String(row.photo_url) : undefined,
-    isVerifiedBooking: Boolean(row.is_verified_booking),
-    importedByAdmin: Boolean(row.imported_by_admin),
-    submittedAt,
-    createdAt: String(row.created_at || submittedAt),
-    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-  };
-}
 
 function normalizeLocalReview(r: CustomerReview): CustomerReview {
   return {
@@ -5134,9 +4558,6 @@ function isValidReviewPhotoUrl(src?: string | null): boolean {
   if (!src) return true;
   const trimmed = String(src).trim();
   if (!trimmed) return true;
-  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-    return trimmed.length <= 4_500_000;
-  }
   return isValidSafeAssetOrHttpUrl(trimmed);
 }
 
@@ -5144,43 +4565,19 @@ async function verifyBookingReferenceInLedger(ref: string | undefined): Promise<
   if (!ref) return false;
   const clean = ref.trim().toUpperCase();
   if (!clean) return false;
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data } = await sb
-      .from('bookings')
-      .select('id')
-      .ilike('booking_reference', clean)
-      .limit(1)
-      .maybeSingle();
-    if (data?.id) return true;
-  } else {
-    const store = readLocalStore();
-    if (store.bookings.some((b) => b.bookingReference.toUpperCase() === clean)) {
-      return true;
-    }
+  const store = readLocalStore();
+  if (store.bookings.some((b) => b.bookingReference.toUpperCase() === clean)) {
+    return true;
   }
   return /^(DXB|DDST)-[A-Z0-9-]{4,}$/.test(clean);
 }
 
 export async function getPublicApprovedReviews() {
-  const sb = getSupabaseAdminClient();
   let approved: CustomerReview[] = [];
 
-  if (sb) {
-    const { data, error } = await sb
-      .from('customer_reviews')
-      .select('*')
-      .eq('status', 'approved')
-      .order('submitted_at', { ascending: false })
-      .limit(300);
-    if (!error && data) {
-      approved = data.map((row) => mapSupabaseCustomerReview(row as Record<string, unknown>));
-    }
-  } else {
-    approved = readLocalStore()
-      .reviews.map(normalizeLocalReview)
-      .filter((r) => r.status === 'approved');
-  }
+  approved = readLocalStore()
+    .reviews.map(normalizeLocalReview)
+    .filter((r) => r.status === 'approved');
 
   const sorted = sortReviewsBySubmittedDesc(approved);
   const featuredExplicit = sorted.filter((r) => r.isFeatured).slice(0, MAX_FEATURED_REVIEWS);
@@ -5266,66 +4663,11 @@ export async function submitPublicCustomerReview(
     throw new InquiryApiError('Links and HTML tags are not permitted inside customer reviews.', 400);
   }
   if (photoUrl && !isValidReviewPhotoUrl(photoUrl)) {
-    throw new InquiryApiError('Uploaded photo must be a valid JPG, PNG, or WebP image.', 400);
+    throw new InquiryApiError('File uploads and Base64 images are not supported.', 400);
   }
 
   const isVerifiedBooking = await verifyBookingReferenceInLedger(bookingReference);
   const nowIso = new Date().toISOString();
-  const sb = getSupabaseAdminClient();
-
-  if (sb) {
-    if (clientRequestId) {
-      const { data: existing } = await sb
-        .from('customer_reviews')
-        .select('*')
-        .eq('client_request_id', clientRequestId)
-        .maybeSingle();
-      if (existing) {
-        const mapped = mapSupabaseCustomerReview(existing as Record<string, unknown>);
-        return {
-          ok: true,
-          status: 'pending',
-          review: mapped,
-          isVerifiedBooking: mapped.isVerifiedBooking,
-          duplicatePrevented: true,
-        };
-      }
-    }
-
-    const { data, error } = await sb
-      .from('customer_reviews')
-      .insert({
-        customer_name: customerName,
-        customer_location: customerLocation,
-        source: 'company',
-        status: 'pending',
-        is_featured: false,
-        rating,
-        review_text: reviewText,
-        booking_reference: bookingReference || null,
-        package_id: packageId || null,
-        package_name: packageName || null,
-        travel_date: travelDate || null,
-        traveler_type: travelerType || null,
-        photo_url: photoUrl || null,
-        is_verified_booking: isVerifiedBooking,
-        imported_by_admin: false,
-        submitted_at: nowIso,
-        client_request_id: clientRequestId || null,
-      })
-      .select('*')
-      .single();
-    if (error || !data) {
-      throw new InquiryApiError(error?.message || 'Unable to save review.', 400);
-    }
-    broadcastOffersUpdated();
-    return {
-      ok: true,
-      status: 'pending',
-      review: mapSupabaseCustomerReview(data as Record<string, unknown>),
-      isVerifiedBooking,
-    };
-  }
 
   return withStoreLock(async () => {
     const store = readLocalStore();
@@ -5395,20 +4737,9 @@ export async function submitPublicCustomerReview(
 }
 
 export async function getAdminCustomerReviews() {
-  const sb = getSupabaseAdminClient();
   let reviews: CustomerReview[] = [];
 
-  if (sb) {
-    const { data, error } = await sb
-      .from('customer_reviews')
-      .select('*')
-      .order('submitted_at', { ascending: false })
-      .limit(500);
-    if (error) throw new Error(error.message);
-    reviews = (data || []).map((row) => mapSupabaseCustomerReview(row as Record<string, unknown>));
-  } else {
-    reviews = sortReviewsBySubmittedDesc(readLocalStore().reviews.map(normalizeLocalReview));
-  }
+  reviews = sortReviewsBySubmittedDesc(readLocalStore().reviews.map(normalizeLocalReview));
 
   return {
     reviews,
@@ -5512,35 +4843,6 @@ export async function importAdminCustomerReviews(payload: {
   }
 
   const nowIso = new Date().toISOString();
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const rows = normalizedBatch.map((r) => ({
-      customer_name: r.customerName,
-      customer_location: r.customerLocation || '',
-      source: r.source,
-      status: 'approved',
-      is_featured: r.isFeatured,
-      rating: r.rating,
-      review_text: r.reviewText,
-      booking_reference: r.bookingReference || null,
-      package_id: r.packageId || null,
-      package_name: r.packageName || null,
-      travel_date: r.travelDate || null,
-      traveler_type: r.travelerType || null,
-      photo_url: null,
-      is_verified_booking: r.isVerifiedBooking,
-      imported_by_admin: true,
-      submitted_at: r.submittedAt,
-    }));
-    const { data, error } = await sb.from('customer_reviews').insert(rows).select('*');
-    if (error || !data) {
-      throw new InquiryApiError(error?.message || 'Unable to import reviews.', 400);
-    }
-    broadcastOffersUpdated();
-    const imported = data.map((row) => mapSupabaseCustomerReview(row as Record<string, unknown>));
-    return { imported, count: imported.length };
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const imported: CustomerReview[] = normalizedBatch.map((r) => ({
@@ -5640,31 +4942,6 @@ export async function updateAdminCustomerReview(
       ? patch.isVerifiedBooking
       : current.isVerifiedBooking;
 
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('customer_reviews')
-      .update({
-        status: nextStatus,
-        is_featured: nextFeatured,
-        source: nextSource,
-        customer_name: nextName,
-        customer_location: nextLocation,
-        rating: nextRating,
-        review_text: nextText,
-        submitted_at: nextSubmittedAt,
-        is_verified_booking: nextVerified,
-      })
-      .eq('id', cleanId)
-      .select('*')
-      .single();
-    if (error || !data) {
-      throw new InquiryApiError(error?.message || 'Unable to update review.', 400);
-    }
-    broadcastOffersUpdated();
-    return mapSupabaseCustomerReview(data as Record<string, unknown>);
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const idx = store.reviews.findIndex((r) => r.id === cleanId);
@@ -5692,14 +4969,6 @@ export async function updateAdminCustomerReview(
 export async function deleteAdminCustomerReview(id: string): Promise<void> {
   const cleanId = String(id || '').trim();
   if (!cleanId) throw new Error('Review ID is required.');
-
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.from('customer_reviews').delete().eq('id', cleanId);
-    if (error) throw new Error(error.message);
-    broadcastOffersUpdated();
-    return;
-  }
 
   await withStoreLock(async () => {
     const store = readLocalStore();
@@ -5732,6 +5001,7 @@ function defaultWebsiteSettings(): SiteSettings {
     childMaxAge: BUSINESS_CONFIG.childPricing?.childMaxAge ?? 5,
     childDiscountPercentage: 0,
     googleReviewUrl: BUSINESS_CONFIG.googleReviewUrl || '',
+    supportOnline: true,
   };
 }
 
@@ -5759,41 +5029,7 @@ function appendLocalNotification(
   }
 }
 
-function mapSupabasePackageOverride(row: Record<string, unknown>): PackageOverrideRecord {
-  const avail = String(row.availability || 'Daily');
-  return {
-    id: String(row.id),
-    adultPrice: Math.max(1, Math.round(Number(row.adult_price) || 1)),
-    sellingPrice:
-      row.selling_price !== null && row.selling_price !== undefined
-        ? Math.max(0, Math.round(Number(row.selling_price)))
-        : null,
-    privateVehiclePrice:
-      row.private_vehicle_price !== null && row.private_vehicle_price !== undefined
-        ? Math.max(0, Math.round(Number(row.private_vehicle_price)))
-        : null,
-    availability: (VALID_AVAILABILITIES.includes(avail as (typeof VALID_AVAILABILITIES)[number])
-      ? avail
-      : 'Daily') as PackageOverrideRecord['availability'],
-    featured: Boolean(row.featured),
-    isPublished: row.is_published !== false,
-    sortOrder: Math.round(Number(row.sort_order) || 100),
-    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-  };
-}
-
 export async function getPackageOverridesList(): Promise<PackageOverrideRecord[]> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('safari_packages')
-      .select('*')
-      .order('sort_order', { ascending: true });
-    if (!error && data) {
-      return data.map((row) => mapSupabasePackageOverride(row as Record<string, unknown>));
-    }
-    return [];
-  }
   return readLocalStore().packageOverrides || [];
 }
 
@@ -5889,40 +5125,17 @@ export async function upsertPackageOverrideRecord(
     updatedAt: new Date().toISOString(),
   };
 
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.from('safari_packages').upsert(
-      {
-        id: cleanId,
-        slug: basePkg.slug,
-        name: basePkg.name,
-        category: basePkg.category,
-        pricing_mode: basePkg.pricingMode || 'per_person',
-        adult_price: override.adultPrice,
-        selling_price: override.sellingPrice,
-        private_vehicle_price: override.privateVehiclePrice,
-        availability: override.availability,
-        featured: override.featured,
-        is_published: override.isPublished,
-        sort_order: override.sortOrder,
-        updated_at: override.updatedAt,
-      },
-      { onConflict: 'id' }
-    );
-    if (error) throw new Error(error.message);
-  } else {
-    await withStoreLock(async () => {
-      const store = readLocalStore();
-      const idx = store.packageOverrides.findIndex((o) => o.id === cleanId);
-      if (idx === -1) {
-        store.packageOverrides.push(override);
-      } else {
-        store.packageOverrides[idx] = override;
-      }
-      writeLocalStore(store);
-      broadcastOffersUpdated();
-    });
-  }
+  await withStoreLock(async () => {
+    const store = readLocalStore();
+    const idx = store.packageOverrides.findIndex((o) => o.id === cleanId);
+    if (idx === -1) {
+      store.packageOverrides.push(override);
+    } else {
+      store.packageOverrides[idx] = override;
+    }
+    writeLocalStore(store);
+    broadcastOffersUpdated();
+  });
 
   const effective = await getEffectivePackages();
   const updatedPkg = effective.find((p) => p.id === cleanId)!;
@@ -5949,45 +5162,11 @@ function mergeWebsiteSettings(partial: Partial<SiteSettings> | null | undefined)
       Math.max(1, Math.round(Number(partial.childFreeMaxAge ?? base.childFreeMaxAge) || 5))
     ),
     childDiscountPercentage: 0,
+    supportOnline: partial.supportOnline !== undefined ? Boolean(partial.supportOnline) : base.supportOnline,
   };
 }
 
 export async function getWebsiteSettings(): Promise<SiteSettings> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('site_settings')
-      .select('*')
-      .eq('id', 'default')
-      .maybeSingle();
-    if (!error && data) {
-      return mergeWebsiteSettings({
-        brandName: data.brand_name,
-        businessName: data.business_name,
-        shortBrandName: data.short_brand_name,
-        tagline: data.tagline,
-        whatsappNumber: data.whatsapp_number,
-        whatsappDisplay: data.whatsapp_display,
-        whatsappDefaultMessage: data.whatsapp_default_message,
-        phoneNumber: data.phone_number,
-        phoneDisplay: data.phone_display,
-        businessEmail: data.business_email,
-        operatingHours: data.operating_hours,
-        locationLabel: data.location_label,
-        businessAddress: data.business_address,
-        announcementEnabled: data.announcement_enabled,
-        announcementText: data.announcement_text,
-        announcementLink: data.announcement_link,
-        heroEyebrow: data.hero_eyebrow,
-        heroHeadlineLine1: data.hero_headline_line1,
-        heroHeadlineLine2: data.hero_headline_line2,
-        heroSupporting: data.hero_supporting,
-        childFreeMaxAge: data.child_free_max_age,
-        googleReviewUrl: data.google_review_url,
-      });
-    }
-    return defaultWebsiteSettings();
-  }
   return mergeWebsiteSettings(readLocalStore().siteSettings);
 }
 
@@ -6080,43 +5259,9 @@ export async function updateWebsiteSettings(
       typeof patch.googleReviewUrl === 'string' && isValidSafeAssetOrHttpUrl(patch.googleReviewUrl)
         ? patch.googleReviewUrl.trim().slice(0, 300)
         : current.googleReviewUrl,
+    supportOnline:
+      typeof patch.supportOnline === 'boolean' ? patch.supportOnline : current.supportOnline,
   });
-
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb.from('site_settings').upsert(
-      {
-        id: 'default',
-        brand_name: next.brandName,
-        business_name: next.businessName,
-        short_brand_name: next.shortBrandName,
-        tagline: next.tagline,
-        whatsapp_number: next.whatsappNumber,
-        whatsapp_display: next.whatsappDisplay,
-        whatsapp_default_message: next.whatsappDefaultMessage,
-        phone_number: next.phoneNumber,
-        phone_display: next.phoneDisplay,
-        business_email: next.businessEmail,
-        operating_hours: next.operatingHours,
-        location_label: next.locationLabel,
-        business_address: next.businessAddress,
-        announcement_enabled: next.announcementEnabled,
-        announcement_text: next.announcementText,
-        announcement_link: next.announcementLink,
-        hero_eyebrow: next.heroEyebrow || '',
-        hero_headline_line1: next.heroHeadlineLine1 || '',
-        hero_headline_line2: next.heroHeadlineLine2 || '',
-        hero_supporting: next.heroSupporting || '',
-        child_free_max_age: next.childFreeMaxAge,
-        google_review_url: next.googleReviewUrl,
-        updated_by: adminUserId || null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'id' }
-    );
-    if (error) throw new Error(error.message);
-    return next;
-  }
 
   return withStoreLock(async () => {
     const store = readLocalStore();
@@ -6136,33 +5281,6 @@ export async function getAdminNotifications(): Promise<{
   notifications: AdminNotificationRecord[];
   unreadCount: number;
 }> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('admin_notifications')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(150);
-    if (!error && data) {
-      const notifications: AdminNotificationRecord[] = data.map((row: Record<string, unknown>) => ({
-        id: String(row.id),
-        type: (['booking', 'support', 'coupon', 'review', 'system'].includes(String(row.type))
-          ? String(row.type)
-          : 'system') as AdminNotificationType,
-        title: String(row.title || ''),
-        message: String(row.message || ''),
-        relatedId: row.related_id ? String(row.related_id) : null,
-        isRead: Boolean(row.is_read),
-        createdAt: String(row.created_at || new Date().toISOString()),
-      }));
-      return {
-        notifications,
-        unreadCount: notifications.filter((n) => !n.isRead).length,
-      };
-    }
-    return { notifications: [], unreadCount: 0 };
-  }
-
   const store = readLocalStore();
   const list = [...(store.notifications || [])].sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt)
@@ -6180,26 +5298,6 @@ export async function markNotificationRead(
   const cleanId = String(id || '').trim();
   if (!cleanId) throw new Error('Notification ID is required.');
 
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('admin_notifications')
-      .update({ is_read: isRead })
-      .eq('id', cleanId)
-      .select('*')
-      .single();
-    if (error || !data) throw new Error(error?.message || 'Notification not found.');
-    return {
-      id: String(data.id),
-      type: data.type as AdminNotificationType,
-      title: String(data.title),
-      message: String(data.message),
-      relatedId: data.related_id ? String(data.related_id) : null,
-      isRead: Boolean(data.is_read),
-      createdAt: String(data.created_at),
-    };
-  }
-
   return withStoreLock(async () => {
     const store = readLocalStore();
     const idx = store.notifications.findIndex((n) => n.id === cleanId);
@@ -6212,16 +5310,6 @@ export async function markNotificationRead(
 }
 
 export async function markAllNotificationsRead(): Promise<void> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const { error } = await sb
-      .from('admin_notifications')
-      .update({ is_read: true })
-      .eq('is_read', false);
-    if (error) throw new Error(error.message);
-    return;
-  }
-
   await withStoreLock(async () => {
     const store = readLocalStore();
     store.notifications = store.notifications.map((n) => ({ ...n, isRead: true }));

@@ -27,7 +27,8 @@ import {
   X,
 } from 'lucide-react';
 import { SafariPackage, calculatePackagePricing } from '../config/package-data';
-import { BookingChannel, DynamicOffer } from '../types/offers';
+import { BookingChannel, BookingRecord, DynamicOffer } from '../types/offers';
+import { syncBookingToFirestore } from '../services/firebase-service';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import {
@@ -950,10 +951,13 @@ export function BookingPage() {
       }
 
       const data = (await resp.json().catch(() => null)) as {
-        booking?: { bookingReference?: string };
+        booking?: BookingRecord;
       } | null;
       if (data?.booking?.bookingReference) {
         referenceId = data.booking.bookingReference;
+      }
+      if (data?.booking) {
+        void syncBookingToFirestore(data.booking);
       }
       await Promise.all([refreshPublicOffers(), refreshScratchState()]);
     } catch {

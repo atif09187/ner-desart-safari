@@ -10,9 +10,9 @@ export interface SupportConfig {
 }
 
 export const SUPPORT_CONFIG: SupportConfig = {
-  assistantTitle: 'Reservations Concierge',
-  assistantSubtitle: `${BUSINESS_CONFIG.businessName} Support`,
-  welcomeMessage: `Welcome to ${BUSINESS_CONFIG.businessName}. Share your preferred safari date, group size, or pickup area and connect directly with our reservations team via WhatsApp.`,
+  assistantTitle: 'Support',
+  assistantSubtitle: `${BUSINESS_CONFIG.businessName} Live Support`,
+  welcomeMessage: `Welcome to ${BUSINESS_CONFIG.businessName}. Start a conversation below to reach our support team directly.`,
   quickPrompts: [
     'Pickup time from Downtown Dubai?',
     'Private 4x4 for 4 guests',
@@ -20,5 +20,5 @@ export const SUPPORT_CONFIG: SupportConfig = {
     'Quad bike age requirement',
   ],
   storageKeyPrefix: 'ddst_support_session_v1',
-  notice: 'Messages are sent directly to our Reservations WhatsApp Desk.',
+  notice: 'Connected directly with our Dubai reservations & support team.',
 };

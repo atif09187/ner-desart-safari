@@ -9,8 +9,8 @@ This document outlines a practical, non-destructive migration path if **Dubai De
 ## 1. Two Recommended Deployment Architectures
 
 ### Strategy A — WordPress Hybrid (Lowest Risk, Preserves Current Booking Engine)
-- Run WordPress (`https://dubaidesertsafaritours.com`) for editorial pages/blog/CMS while keeping the **Supabase** backend or embedding the compiled React Booking Calculator (`/booking`) as a standalone Hostinger sub-app or WordPress shortcode mount.
-- **Pros**: Zero loss of server-side RPC pricing validation (`calculate_booking_quote`, `submit_booking_secure`) and zero loss of real-time Supabase Support Chat.
+- Run WordPress (`https://dubaidesertsafaritours.com`) for editorial pages/blog/CMS while keeping the **Firebase** backend or embedding the compiled React Booking Calculator (`/booking`) as a standalone Hostinger sub-app or WordPress shortcode mount.
+- **Pros**: Zero loss of server-side pricing validation (`validateAndCreateBooking`) and zero loss of real-time Firebase Support Chat.
 
 ### Strategy B — Full Native WordPress Implementation
 Migrate all 16 tours/activities, booking logic, child-tier rules, and SEO metadata into WordPress Custom Post Types & plugins.
@@ -52,7 +52,7 @@ Preserve existing 301 redirects in `.htaccess` or Rank Math Redirections:
 
 ## 4. Porting Child Pricing Rules (`0–5 Free`, `>5 = 50% Off`) into PHP/WordPress
 
-Any WordPress booking handler (PHP `WP_REST_Request` callback or WooCommerce cart hook) must calculate totals server-side identically to `src/utils/pricing-engine.ts` and `supabase/migrations/004_child_pricing_and_security.sql`:
+Any WordPress booking handler (PHP `WP_REST_Request` callback or WooCommerce cart hook) must calculate totals server-side identically to `src/utils/pricing-engine.ts` and `functions/index.ts`:
 
 ```php
 function ddst_calculate_child_quote(float $adult_sale, array $ages, int $free_max = 5, int $child_max = 10, int $discount_pct = 50): array {

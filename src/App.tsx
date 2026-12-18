@@ -70,9 +70,36 @@ function DynamicPackageResolver() {
   return <NotFoundPage />;
 }
 
+function AdminLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex min-h-screen items-center justify-center bg-[#FAF7F2] px-6 text-sm font-medium text-[#5D554B]"
+    >
+      Loading…
+    </div>
+  );
+}
+
 function AppRoutes() {
   const { packages } = useSiteData();
   const { pathname } = useLocation();
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+
+  if (isAdminRoute) {
+    return (
+      <div className="min-h-screen bg-[#FAF7F2] text-[#141210]">
+        <Suspense fallback={<AdminLoadingFallback />}>
+          <Routes>
+            <Route path="/admin" element={<AdminOffersPage />} />
+            <Route path="/admin/offers" element={<AdminOffersPage />} />
+            <Route path="/admin/*" element={<AdminOffersPage />} />
+          </Routes>
+        </Suspense>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-[#FAF7F2] text-[#141210]">
@@ -131,8 +158,6 @@ function AppRoutes() {
             <Route path="/pages/contact.html" element={<Navigate to="/contact" replace />} />
 
             <Route path="/support" element={<SupportPage />} />
-            <Route path="/admin" element={<AdminOffersPage />} />
-            <Route path="/admin/offers" element={<AdminOffersPage />} />
 
             <Route path="/booking" element={<BookingPage />} />
             <Route path="/pages/booking.html" element={<Navigate to="/booking" replace />} />

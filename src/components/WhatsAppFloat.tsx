@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Headset, X } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import { WhatsAppIcon } from './WhatsAppIcon';
+import { LiveSupportChat } from './LiveSupportChat';
 
 interface WhatsAppFloatProps {
   customMessage?: string;
@@ -35,6 +36,7 @@ export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
   const { buildWhatsAppUrl, siteSettings } = useSiteData();
 
   const [popupOpen, setPopupOpen] = useState(false);
+  const [supportChatOpen, setSupportChatOpen] = useState(false);
 
   const href = buildWhatsAppUrl(customMessage);
   const isSupportPage = pathname === '/support';
@@ -43,7 +45,7 @@ export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
 
   // Only show gentle auto-prompt on larger viewports where it occupies <= 10% of the screen
   useEffect(() => {
-    if (typeof window === 'undefined' || isBookingOrAdmin) return;
+    if (typeof window === 'undefined' || isBookingOrAdmin || isSupportPage) return;
     if (window.innerWidth < 640 || readDismissedFlag()) return;
     const timer = window.setTimeout(() => {
       if (window.innerWidth >= 640 && !readDismissedFlag()) {
@@ -51,7 +53,13 @@ export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
       }
     }, 3500);
     return () => window.clearTimeout(timer);
-  }, [isBookingOrAdmin]);
+  }, [isBookingOrAdmin, isSupportPage]);
+
+  useEffect(() => {
+    if (isSupportPage || isBookingOrAdmin) {
+      setSupportChatOpen(false);
+    }
+  }, [isSupportPage, isBookingOrAdmin]);
 
   if (isBookingOrAdmin) {
     return null;
@@ -62,13 +70,26 @@ export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
     setPopupOpen(false);
   };
 
+  const handleToggleSupportChat = () => {
+    setPopupOpen(false);
+    writeDismissedFlag();
+    setSupportChatOpen((prev) => !prev);
+  };
+
   return (
     <div
       aria-label={t.floatingWhatsapp.buttonLabel}
       className="fixed bottom-4 end-4 sm:bottom-6 sm:end-6 z-40 flex flex-col items-end gap-2.5 max-w-[calc(100vw-2rem)]"
     >
+      {/* Compact Live Support Chat Drawer */}
+      {supportChatOpen && !isSupportPage && (
+        <div role="dialog" aria-label={t.nav.support} className="mb-1">
+          <LiveSupportChat variant="compact" onClose={() => setSupportChatOpen(false)} />
+        </div>
+      )}
+
       {/* Non-intrusive Welcome Prompt (Desktop/Tablet only unless opened) */}
-      {popupOpen && (
+      {popupOpen && !supportChatOpen && (
         <aside
           role="region"
           aria-label={t.floatingWhatsapp.badgeLabel}
@@ -116,44 +137,50 @@ export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
       )}
 
       {/* Upper Button: Floating Official WhatsApp Action */}
-      <div className="group relative flex items-center">
-        {!popupOpen && (
-          <span
-            role="tooltip"
-            className="pointer-events-none hidden md:block me-3 rounded-md bg-[#141210] px-3 py-1.5 text-xs font-medium text-white opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 whitespace-nowrap"
+      {!supportChatOpen && (
+        <div className="group relative flex items-center">
+          {!popupOpen && (
+            <span
+              role="tooltip"
+              className="pointer-events-none hidden md:block me-3 rounded-md bg-[#141210] px-3 py-1.5 text-xs font-medium text-white opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 whitespace-nowrap"
+            >
+              {t.common.whatsappChat}
+            </span>
+          )}
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={writeDismissedFlag}
+            aria-label={t.floatingWhatsapp.buttonLabel}
+            className="wa-float-gentle relative flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#116B3C] text-white shadow-[0_8px_24px_rgba(17,107,60,0.38)] ring-2 ring-white/90 transition-colors duration-200 hover:bg-[#0C502C]"
           >
-            {t.common.whatsappChat}
-          </span>
-        )}
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={writeDismissedFlag}
-          aria-label={t.floatingWhatsapp.buttonLabel}
-          className="wa-float-gentle relative flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-[#116B3C] text-white shadow-[0_8px_24px_rgba(17,107,60,0.38)] ring-2 ring-white/90 transition-colors duration-200 hover:bg-[#0C502C]"
-        >
-          <WhatsAppIcon className="h-6 w-6 sm:h-7 sm:w-7" />
-        </a>
-      </div>
+            <WhatsAppIcon className="h-6 w-6 sm:h-7 sm:w-7" />
+          </a>
+        </div>
+      )}
 
-      {/* Lower Button: Full-Page Support Trigger */}
+      {/* Lower Button: Live Support Chat Toggle */}
       {!isSupportPage && (
         <div className="group relative flex items-center">
-          <span
-            role="tooltip"
-            className="pointer-events-none hidden md:block me-3 rounded-md bg-[#141210] px-3 py-1.5 text-xs font-medium text-white opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 whitespace-nowrap"
-          >
-            {t.common.supportChat}
-          </span>
-          <Link
-            to="/support"
+          {!supportChatOpen && (
+            <span
+              role="tooltip"
+              className="pointer-events-none hidden md:block me-3 rounded-md bg-[#141210] px-3 py-1.5 text-xs font-medium text-white opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100 whitespace-nowrap"
+            >
+              {t.nav.support}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleToggleSupportChat}
+            aria-expanded={supportChatOpen}
             aria-label={t.nav.support}
-            className="flex h-10 sm:h-11 items-center gap-2 rounded-full border border-[#D2C0A4] bg-[#141210] px-3.5 sm:px-4 text-xs font-semibold text-white shadow-lg transition-transform duration-200 hover:scale-[1.03] hover:bg-[#221E1A]"
+            className="flex h-10 sm:h-11 items-center gap-2 rounded-full border border-[#D2C0A4] bg-[#141210] px-3.5 sm:px-4 text-xs font-semibold text-white shadow-lg transition-transform duration-200 hover:scale-[1.03] hover:bg-[#221E1A] cursor-pointer"
           >
             <Headset className="h-4 w-4 text-[#E4B36C] shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">{t.common.supportChat}</span>
-          </Link>
+            <span className="hidden sm:inline">{t.nav.support}</span>
+          </button>
         </div>
       )}
     </div>

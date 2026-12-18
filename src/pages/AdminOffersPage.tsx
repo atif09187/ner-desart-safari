@@ -1,22 +1,24 @@
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
-  ArrowLeft,
+  Activity,
   BarChart3,
   Bell,
   Calendar,
   Check,
   Clock,
   Copy,
-  Database,
   Download,
   Edit3,
   Eye,
+  EyeOff,
+  FileSpreadsheet,
   Gift,
+  Image,
   LayoutGrid,
-  Lock,
   LogOut,
   Menu,
+  MessageCircle,
   MessageSquare,
   Package,
   Pause,
@@ -25,19 +27,39 @@ import {
   RefreshCw,
   Search,
   Settings,
-  ShieldCheck,
   Sparkles,
   Star,
   Tag,
   Trash2,
-  Upload,
   Users,
   X,
 } from 'lucide-react';
 import { useSiteData } from '../context/SiteDataContext';
-import { getSupabaseBrowserClient } from '../lib/supabase';
+import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { formatDubaiDateTimeLabel, getDubaiLocalInputValue } from '../lib/dubai-time';
 import {
+  deleteGalleryItemInFirestore,
+  deleteReviewInFirestore,
+  logAdminActivity,
+  markAllNotificationsReadInFirestore,
+  markNotificationReadInFirestore,
+  markSupportMessagesSeenInFirestore,
+  moderateReviewInFirestore,
+  saveSiteSettingsInFirestore,
+  seedFirestoreDefaultsNonDestructive,
+  sendAdminSupportReplyInFirestore,
+  setSupportTypingInFirestore,
+  signInAdminWithFirebase,
+  signOutFirebaseAdmin,
+  subscribeAdminFirestoreCollections,
+  updateBookingAndPaymentInFirestore,
+  updateSupportConversationStatusInFirestore,
+  upsertGalleryItemInFirestore,
+  upsertPackageInFirestore,
+  verifyCurrentUserAdmin,
+} from '../services/firebase-service';
+import {
+  AdminActivityLog,
   AdminAnalyticsDashboard,
   AdminNotificationRecord,
   BookingOrderStatus,
@@ -49,43 +71,51 @@ import {
   OfferDiscountType,
   OfferDisplayPosition,
   OfferStatus,
+  PaymentRecord,
   PromotionSettings,
   RevenueReportSummary,
   ScratchAdminOverview,
   ScratchReward,
   ScratchSettings,
+  SupportChatStatus,
+  SupportConversationRecord,
   SupportInquiryRecord,
   SupportInquiryStatus,
 } from '../types/offers';
 import {
   CustomerReview,
   CustomerReviewStatus,
+  ManagedGalleryAsset,
   ManagedSafariPackage,
   SiteSettings,
 } from '../types/site';
 import { OfferCardItem } from '../components/SpecialOfferCardsSection';
 import { FeaturedOfferBanner } from '../components/FeaturedOfferBanner';
 import { CustomSelect } from '../components/CustomSelect';
-import { downloadCsvFile } from '../utils/csv-export';
+import { downloadCsvFile, downloadExcelFile } from '../utils/csv-export';
 import {
+  AdminActivityLogsPanel,
   AdminBookingStats,
   AdminBookingsOrdersPanel,
   AdminConsoleTab,
   AdminCustomersCrmPanel,
   AdminDashboardOverviewPanel,
+  AdminGalleryPanel,
   AdminHistoricalReviewImportInput,
+  AdminLiveChatPanel,
   AdminNotificationsPanel,
   AdminPackagesCatalogPanel,
   AdminRevenueReportsPanel,
   AdminReviewsModerationPanel,
   AdminSupportInboxPanel,
+  AdminSupportThreadItem,
   AdminWebsiteSettingsPanel,
 } from '../components/AdminOperationsPanels';
 
 interface AdminAuthStatus {
-  mode: 'supabase' | 'local';
+  available?: boolean;
+  mode: 'firebase';
   needsFirstRunSetup: boolean;
-  envPasscodeConfigured: boolean;
 }
 
 interface OfferFormState {
@@ -281,19 +311,24 @@ function StatusBadge({ status }: { status: OfferStatus }) {
 export function AdminOffersPage() {
   const {
     packages,
+    allGallery,
     refreshSiteData,
     refreshPublicOffers,
     refreshPublicReviews,
     refreshScratchState,
     realtimeConnected,
+    firebaseConnectionState,
+    recheckFirebaseConnection,
   } = useSiteData();
 
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   // Keep admin token strictly in React memory (never persisted in localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminIdentityEmail, setAdminIdentityEmail] = useState<string>('');
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [authEmail, setAuthEmail] = useState('');
-  const [authPasscode, setAuthPasscode] = useState('');
-  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -308,7 +343,18 @@ export function AdminOffersPage() {
   const [customersList, setCustomersList] = useState<CustomerSummaryRecord[]>([]);
   const [bookingStats, setBookingStats] = useState<AdminBookingStats | null>(null);
   const [supportInquiries, setSupportInquiries] = useState<SupportInquiryRecord[]>([]);
+  const [supportConversations, setSupportConversations] = useState<AdminSupportThreadItem[]>([]);
+  const [supportOnline, setSupportOnline] = useState<boolean>(true);
+  const [liveChatAlert, setLiveChatAlert] = useState<{
+    customerName: string;
+    preview: string;
+  } | null>(null);
+  const [lastSeenLiveUnread, setLastSeenLiveUnread] = useState<number | null>(null);
   const [reviewsList, setReviewsList] = useState<CustomerReview[]>([]);
+  const [galleryItems, setGalleryItems] = useState<ManagedGalleryAsset[]>([]);
+  const [paymentRecords, setPaymentRecords] = useState<PaymentRecord[]>([]);
+  const [activityLogs, setActivityLogs] = useState<AdminActivityLog[]>([]);
+  const [syncingFirestore, setSyncingFirestore] = useState(false);
   const [adminPackages, setAdminPackages] = useState<ManagedSafariPackage[]>([]);
   const [websiteSettings, setWebsiteSettings] = useState<SiteSettings | null>(null);
   const [promotionSettingsDraft, setPromotionSettingsDraft] = useState<PromotionSettings>({
@@ -344,10 +390,31 @@ export function AdminOffersPage() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [formState, setFormState] = useState<OfferFormState>(createEmptyForm);
   const [savingOffer, setSavingOffer] = useState(false);
-  const [uploadingBanner, setUploadingBanner] = useState(false);
 
   const [previewOffer, setPreviewOffer] = useState<DynamicOffer | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const clearWorkspaceState = useCallback(() => {
+    setAdminToken(null);
+    setAdminIdentityEmail('');
+    setOffersList([]);
+    setAnalytics(null);
+    setScratchOverview(null);
+    setBookingsList([]);
+    setCustomersList([]);
+    setBookingStats(null);
+    setSupportInquiries([]);
+    setSupportConversations([]);
+    setReviewsList([]);
+    setGalleryItems([]);
+    setPaymentRecords([]);
+    setActivityLogs([]);
+    setAdminPackages([]);
+    setWebsiteSettings(null);
+    setNotificationsList([]);
+    setUnreadNotificationsCount(0);
+    setRevenueReport(null);
+  }, []);
 
   const loadAuthStatus = useCallback(async () => {
     try {
@@ -357,12 +424,74 @@ export function AdminOffersPage() {
         setAuthStatus(data);
       }
     } catch {
-      setAuthError('Unable to reach server authentication status endpoint.');
+      // Fail gracefully without exposing system internals
     }
   }, []);
 
   useEffect(() => {
+    let active = true;
     void loadAuthStatus();
+
+    if (!isFirebaseConfigured) {
+      setAuthChecking(false);
+      return;
+    }
+
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      try {
+        if (!user || user.isAnonymous) {
+          if (active) {
+            setAdminToken(null);
+            setAdminIdentityEmail('');
+          }
+          return;
+        }
+        const identity = await verifyCurrentUserAdmin(user);
+        if (!identity) {
+          await signOutFirebaseAdmin().catch(() => {});
+          if (active) {
+            setAdminToken(null);
+            setAdminIdentityEmail('');
+          }
+          return;
+        }
+        const sessionResp = await fetch('/api/admin/auth/session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${identity.idToken}`,
+          },
+          body: JSON.stringify({ email: identity.email }),
+          cache: 'no-store',
+        });
+        if (!sessionResp.ok) {
+          await signOutFirebaseAdmin().catch(() => {});
+          if (active) {
+            setAdminToken(null);
+            setAdminIdentityEmail('');
+          }
+          return;
+        }
+        if (active) {
+          setAdminToken(identity.idToken);
+          setAdminIdentityEmail(identity.email);
+        }
+      } catch {
+        if (active) {
+          setAdminToken(null);
+          setAdminIdentityEmail('');
+        }
+      } finally {
+        if (active) {
+          setAuthChecking(false);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [loadAuthStatus]);
 
   const loadAdminWorkspace = useCallback(async (token: string) => {
@@ -381,6 +510,10 @@ export function AdminOffersPage() {
         notificationsResp,
         revenueResp,
         reviewsResp,
+        galleryResp,
+        paymentsResp,
+        logsResp,
+        supportConvsResp,
       ] = await Promise.all([
         fetch('/api/admin/offers', { headers, cache: 'no-store' }),
         fetch('/api/admin/analytics', { headers, cache: 'no-store' }),
@@ -393,10 +526,14 @@ export function AdminOffersPage() {
         fetch('/api/admin/notifications', { headers, cache: 'no-store' }),
         fetch('/api/admin/reports/revenue', { headers, cache: 'no-store' }),
         fetch('/api/admin/reviews', { headers, cache: 'no-store' }),
+        fetch('/api/admin/gallery', { headers, cache: 'no-store' }),
+        fetch('/api/admin/payments', { headers, cache: 'no-store' }),
+        fetch('/api/admin/activity-logs', { headers, cache: 'no-store' }),
+        fetch('/api/admin/support-conversations', { headers, cache: 'no-store' }),
       ]);
       if (offersResp.status === 401 || offersResp.status === 403) {
-        setAdminToken(null);
-        setAuthError('Session expired or unauthorized. Please sign in again.');
+        clearWorkspaceState();
+        setAuthError('Your session has expired. Please sign in again.');
         return;
       }
       if (offersResp.ok) {
@@ -461,6 +598,43 @@ export function AdminOffersPage() {
         const revData = (await reviewsResp.json()) as { reviews: CustomerReview[] };
         setReviewsList(revData.reviews || []);
       }
+      if (galleryResp.ok) {
+        const gData = (await galleryResp.json()) as { gallery: ManagedGalleryAsset[] };
+        setGalleryItems(gData.gallery || []);
+      }
+      if (paymentsResp.ok) {
+        const pData = (await paymentsResp.json()) as { payments: PaymentRecord[] };
+        setPaymentRecords(pData.payments || []);
+      }
+      if (logsResp.ok) {
+        const lData = (await logsResp.json()) as { logs: AdminActivityLog[] };
+        setActivityLogs(lData.logs || []);
+      }
+      if (supportConvsResp.ok) {
+        const scData = (await supportConvsResp.json()) as {
+          conversations: AdminSupportThreadItem[];
+          supportOnline?: boolean;
+          totalUnreadCount?: number;
+        };
+        const convs = scData.conversations || [];
+        setSupportConversations(convs);
+        if (typeof scData.supportOnline === 'boolean') {
+          setSupportOnline(scData.supportOnline);
+        }
+        const totalUnread = Number(scData.totalUnreadCount) || 0;
+        setLastSeenLiveUnread((prev) => {
+          if (prev !== null && totalUnread > prev) {
+            const newestUnread = convs.find((c) => (Number(c.unreadCount) || 0) > 0 || c.unreadByAdmin);
+            if (newestUnread) {
+              setLiveChatAlert({
+                customerName: newestUnread.customerName,
+                preview: newestUnread.lastMessageText || 'New customer support message',
+              });
+            }
+          }
+          return totalUnread;
+        });
+      }
     } catch {
       setActionMessage({ type: 'err', text: 'Failed to refresh workspace data from server.' });
     } finally {
@@ -480,127 +654,162 @@ export function AdminOffersPage() {
       });
     }
 
-    const sb = getSupabaseBrowserClient();
-    const adminChannel = sb
-      ? sb
-          .channel('admin-live-events')
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'support_inquiries' },
-            () => void loadAdminWorkspace(adminToken)
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'admin_notifications' },
-            () => void loadAdminWorkspace(adminToken)
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'customer_reviews' },
-            () => void loadAdminWorkspace(adminToken)
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'bookings' },
-            () => void loadAdminWorkspace(adminToken)
-          )
-          .subscribe()
-      : null;
+    let fbUnsub: (() => void) | undefined;
+    let adminListenerDisposed = false;
+    if (isFirebaseConfigured && auth.currentUser) {
+      void import('../lib/firebase').then(({ testConnection }) =>
+        testConnection().then((conn) => {
+          if (adminListenerDisposed || !conn.firestoreReachable) return;
+          fbUnsub = subscribeAdminFirestoreCollections((patch) => {
+            if (patch.bookings && patch.bookings.length > 0) {
+              setBookingsList((prev) => {
+                const byId = new Map(prev.map((b) => [b.id, b]));
+                for (const b of patch.bookings!) {
+                  byId.set(b.id, b);
+                }
+                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+              });
+            }
+            if (patch.inquiries && patch.inquiries.length > 0) {
+              setSupportInquiries((prev) => {
+                const byId = new Map(prev.map((i) => [i.id, i]));
+                for (const i of patch.inquiries!) {
+                  byId.set(i.id, i);
+                }
+                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+              });
+            }
+            if (patch.supportConversations && patch.supportConversations.length > 0) {
+              setSupportConversations((prev) => {
+                const byId = new Map(prev.map((c) => [c.id, c]));
+                for (const c of patch.supportConversations!) {
+                  const existing = byId.get(c.id);
+                  byId.set(c.id, { ...existing, ...c, messages: existing?.messages });
+                }
+                return [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+              });
+            }
+            if (patch.gallery && patch.gallery.length > 0) {
+              setGalleryItems(patch.gallery);
+            }
+            if (patch.paymentRecords && patch.paymentRecords.length > 0) {
+              setPaymentRecords((prev) => {
+                const byId = new Map(prev.map((p) => [p.id, p]));
+                for (const p of patch.paymentRecords!) {
+                  byId.set(p.id, p);
+                }
+                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+              });
+            }
+            if (patch.activityLogs && patch.activityLogs.length > 0) {
+              setActivityLogs((prev) => {
+                const byId = new Map(prev.map((l) => [l.id, l]));
+                for (const l of patch.activityLogs!) {
+                  byId.set(l.id, l);
+                }
+                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+              });
+            }
+          });
+        })
+      );
+    }
 
     return () => {
+      adminListenerDisposed = true;
       eventSource?.close();
-      if (adminChannel && sb) {
-        void sb.removeChannel(adminChannel);
-      }
+      fbUnsub?.();
     };
   }, [adminToken, loadAdminWorkspace]);
 
   const handleSignInSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    setAuthLoading(true);
+    const normalizedEmail = authEmail.trim();
+    if (!normalizedEmail || !authPassword) {
+      setAuthError('Please enter your email address and password.');
+      return;
+    }
 
+    setAuthLoading(true);
     try {
-      if (authStatus?.mode === 'supabase') {
-        const sb = getSupabaseBrowserClient();
-        if (!sb) {
-          throw new Error('Supabase browser credentials are missing.');
-        }
-        const { data, error } = await sb.auth.signInWithPassword({
-          email: authEmail.trim(),
-          password: authPasscode,
-        });
-        if (error || !data.session?.access_token) {
-          throw new Error(error?.message || 'Invalid Supabase credentials.');
-        }
-        // Verify admin_users permission before entering dashboard
-        const checkResp = await fetch('/api/admin/offers', {
-          headers: { Authorization: `Bearer ${data.session.access_token}` },
-        });
-        if (!checkResp.ok) {
-          await sb.auth.signOut();
-          throw new Error('Signed-in account is not registered in public.admin_users.');
-        }
-        setAdminToken(data.session.access_token);
-        setAuthPasscode('');
-      } else if (authStatus?.needsFirstRunSetup) {
-        if (authPasscode.trim().length < 8) {
-          throw new Error('Passcode must be at least 8 characters.');
-        }
-        if (authPasscode !== confirmPasscode) {
-          throw new Error('Passcode confirmation does not match.');
-        }
-        const resp = await fetch('/api/admin/auth/setup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ passcode: authPasscode }),
-        });
-        const data = (await resp.json()) as { token?: string; error?: string };
-        if (!resp.ok || !data.token) {
-          throw new Error(data.error || 'Setup failed.');
-        }
-        setAdminToken(data.token);
-        setAuthPasscode('');
-        setConfirmPasscode('');
-        await loadAuthStatus();
-      } else {
-        const resp = await fetch('/api/admin/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ passcode: authPasscode }),
-        });
-        const data = (await resp.json()) as { token?: string; error?: string };
-        if (!resp.ok || !data.token) {
-          throw new Error(data.error || 'Invalid admin passcode.');
-        }
-        setAdminToken(data.token);
-        setAuthPasscode('');
+      const precheckResp = await fetch('/api/admin/auth/precheck', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail }),
+        cache: 'no-store',
+      });
+      if (!precheckResp.ok) {
+        const precheckData = (await precheckResp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(
+          precheckData.error || 'Too many failed sign-in attempts. Please wait a few minutes and try again.'
+        );
       }
+
+      let identity;
+      try {
+        identity = await signInAdminWithFirebase(normalizedEmail, authPassword);
+      } catch (err) {
+        const failResp = await fetch('/api/admin/auth/failure', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: normalizedEmail }),
+        }).catch(() => null);
+        if (failResp?.status === 429) {
+          const failData = (await failResp.json().catch(() => ({}))) as { error?: string };
+          throw new Error(
+            failData.error || 'Too many failed sign-in attempts. Please wait a few minutes and try again.'
+          );
+        }
+        throw err instanceof Error ? err : new Error('Invalid email address or password.');
+      }
+
+      const sessionResp = await fetch('/api/admin/auth/session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${identity.idToken}`,
+        },
+        body: JSON.stringify({ email: identity.email || normalizedEmail }),
+        cache: 'no-store',
+      });
+      if (!sessionResp.ok) {
+        await signOutFirebaseAdmin().catch(() => {});
+        const sessionData = (await sessionResp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(sessionData.error || 'Invalid email address or password.');
+      }
+
+      setAdminToken(identity.idToken);
+      setAdminIdentityEmail(identity.email || normalizedEmail);
+      setAuthPassword('');
+      setShowPassword(false);
     } catch (err) {
-      setAuthError((err as Error).message);
+      setAuthError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Invalid email address or password.'
+      );
     } finally {
       setAuthLoading(false);
     }
   };
 
   const handleSignOut = async () => {
-    if (authStatus?.mode === 'supabase') {
-      await getSupabaseBrowserClient()?.auth.signOut();
+    const tokenToRevoke = adminToken;
+    clearWorkspaceState();
+    setAuthError('');
+    setAuthPassword('');
+    setShowPassword(false);
+
+    if (tokenToRevoke) {
+      await fetch('/api/admin/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenToRevoke}` },
+      }).catch(() => {});
     }
-    setAdminToken(null);
-    setOffersList([]);
-    setAnalytics(null);
-    setScratchOverview(null);
-    setBookingsList([]);
-    setCustomersList([]);
-    setBookingStats(null);
-    setSupportInquiries([]);
-    setReviewsList([]);
-    setAdminPackages([]);
-    setWebsiteSettings(null);
-    setNotificationsList([]);
-    setUnreadNotificationsCount(0);
-    setRevenueReport(null);
+    if (isFirebaseConfigured && auth.currentUser) {
+      await signOutFirebaseAdmin().catch(() => {});
+    }
   };
 
   const handleUpdateAdminBooking = async (
@@ -626,6 +835,9 @@ export function AdminOffersPage() {
       const data = (await resp.json()) as { booking?: BookingRecord; error?: string };
       if (!resp.ok || !data.booking) {
         throw new Error(data.error || 'Could not update booking record.');
+      }
+      if (isFirebaseConfigured && auth.currentUser) {
+        void updateBookingAndPaymentInFirestore(data.booking, patch).catch(() => undefined);
       }
       setActionMessage({
         type: 'ok',
@@ -685,6 +897,9 @@ export function AdminOffersPage() {
       if (!resp.ok || !data.review) {
         throw new Error(data.error || 'Could not update review.');
       }
+      if (isFirebaseConfigured && auth.currentUser) {
+        void moderateReviewInFirestore(data.review, patch).catch(() => undefined);
+      }
       setActionMessage({
         type: 'ok',
         text: `Review by ${data.review.customerName} updated.`,
@@ -737,6 +952,9 @@ export function AdminOffersPage() {
       if (!resp.ok) {
         throw new Error(data.error || 'Could not delete review.');
       }
+      if (isFirebaseConfigured && auth.currentUser) {
+        void deleteReviewInFirestore(id).catch(() => undefined);
+      }
       setActionMessage({ type: 'ok', text: 'Customer review removed.' });
       await Promise.all([loadAdminWorkspace(adminToken), refreshPublicReviews()]);
     } catch (err) {
@@ -770,6 +988,13 @@ export function AdminOffersPage() {
     if (!resp.ok || !data.package) {
       throw new Error(data.error || 'Could not update package pricing.');
     }
+    if (isFirebaseConfigured && auth.currentUser) {
+      void upsertPackageInFirestore({
+        ...patch,
+        id: packageId,
+        title: data.package.name,
+      }).catch(() => undefined);
+    }
     setActionMessage({
       type: 'ok',
       text: `Package "${data.package.name}" pricing & status synced live.`,
@@ -790,8 +1015,8 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(promotionSettingsDraft),
       });
-      const data = (await resp.json()) as { settings?: PromotionSettings; error?: string };
       if (!resp.ok) {
+        const data = (await resp.json()) as { error?: string };
         throw new Error(data.error || 'Could not update storefront promotion visibility.');
       }
       setActionMessage({
@@ -822,10 +1047,13 @@ export function AdminOffersPage() {
       if (!resp.ok || !data.settings) {
         throw new Error(data.error || 'Could not save website settings.');
       }
+      if (isFirebaseConfigured && auth.currentUser) {
+        void saveSiteSettingsInFirestore(data.settings).catch(() => undefined);
+      }
       setWebsiteSettings(data.settings);
       setActionMessage({
         type: 'ok',
-        text: 'Website contact desk, announcement bar, and hero settings synced live.',
+        text: 'Website contact details, announcement bar, and hero settings synced live.',
       });
       await Promise.all([loadAdminWorkspace(adminToken), Promise.resolve(refreshSiteData())]);
     } catch (err) {
@@ -848,6 +1076,9 @@ export function AdminOffersPage() {
         const err = (await resp.json()) as { error?: string };
         throw new Error(err.error || 'Could not update alert.');
       }
+      if (isFirebaseConfigured && auth.currentUser) {
+        void markNotificationReadInFirestore(id, isRead);
+      }
       await loadAdminWorkspace(adminToken);
     } catch (err) {
       setActionMessage({ type: 'err', text: (err as Error).message });
@@ -865,9 +1096,228 @@ export function AdminOffersPage() {
         const err = (await resp.json()) as { error?: string };
         throw new Error(err.error || 'Could not mark notifications read.');
       }
+      if (isFirebaseConfigured && auth.currentUser) {
+        void markAllNotificationsReadInFirestore();
+      }
       await loadAdminWorkspace(adminToken);
     } catch (err) {
       setActionMessage({ type: 'err', text: (err as Error).message });
+    }
+  };
+
+  const handleSaveGalleryItem = async (item: {
+    id?: string;
+    src: string;
+    alt: string;
+    caption: string;
+    category: ManagedGalleryAsset['category'];
+    sortOrder: number;
+    isPublished: boolean;
+  }) => {
+    if (!adminToken) return;
+    setActionMessage(null);
+    const resp = await fetch('/api/admin/gallery', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(item),
+    });
+    const data = (await resp.json()) as { item?: ManagedGalleryAsset; error?: string };
+    if (!resp.ok || !data.item) {
+      throw new Error(data.error || 'Failed to save gallery photo.');
+    }
+    if (isFirebaseConfigured && auth.currentUser) {
+      void upsertGalleryItemInFirestore({ ...item, id: data.item.id }).catch(() => undefined);
+    }
+    setActionMessage({
+      type: 'ok',
+      text: `Gallery photo "${data.item.caption || data.item.alt}" saved.`,
+    });
+    await Promise.all([loadAdminWorkspace(adminToken), Promise.resolve(refreshSiteData())]);
+  };
+
+  const handleDeleteGalleryItem = async (id: string) => {
+    if (!adminToken) return;
+    setActionMessage(null);
+    const resp = await fetch(`/api/admin/gallery/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      setActionMessage({ type: 'err', text: err.error || 'Could not remove gallery photo.' });
+      return;
+    }
+    if (isFirebaseConfigured && auth.currentUser) {
+      void deleteGalleryItemInFirestore(id).catch(() => undefined);
+    }
+    setActionMessage({ type: 'ok', text: 'Gallery item removed.' });
+    await Promise.all([loadAdminWorkspace(adminToken), Promise.resolve(refreshSiteData())]);
+  };
+
+  const handleSendSupportReply = async (
+    conversationId: string,
+    text: string,
+    status: SupportInquiryStatus | SupportChatStatus = 'open'
+  ) => {
+    if (!adminToken) return;
+    const resp = await fetch(`/api/admin/support-conversations/${encodeURIComponent(conversationId)}/reply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ text, status }),
+    });
+    const data = (await resp.json()) as {
+      conversation?: AdminSupportThreadItem;
+      error?: string;
+    };
+    if (!resp.ok || !data.conversation) {
+      throw new Error(data.error || 'Could not send live chat reply.');
+    }
+    setSupportConversations((prev) =>
+      prev.map((c) => (c.id === conversationId ? data.conversation! : c))
+    );
+    if (isFirebaseConfigured && auth.currentUser) {
+      void sendAdminSupportReplyInFirestore(conversationId, text, status).catch(() => undefined);
+    }
+    setActionMessage({ type: 'ok', text: 'Live chat reply sent to customer.' });
+  };
+
+  const handleUpdateSupportConvStatus = async (
+    conversationId: string,
+    status: SupportInquiryStatus | SupportChatStatus
+  ) => {
+    if (!adminToken) return;
+    const resp = await fetch(`/api/admin/support-conversations/${encodeURIComponent(conversationId)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ status }),
+    });
+    const data = (await resp.json()) as { conversation?: AdminSupportThreadItem; error?: string };
+    if (!resp.ok || !data.conversation) {
+      throw new Error(data.error || 'Could not update conversation status.');
+    }
+    setSupportConversations((prev) =>
+      prev.map((c) => (c.id === conversationId ? data.conversation! : c))
+    );
+    if (isFirebaseConfigured && auth.currentUser) {
+      void updateSupportConversationStatusInFirestore(conversationId, status).catch(() => undefined);
+    }
+    setActionMessage({ type: 'ok', text: `Live chat thread marked as ${status}.` });
+  };
+
+  const handleMarkLiveChatSeen = useCallback(
+    async (conversationId: string) => {
+      if (!adminToken) return;
+      try {
+        const resp = await fetch(
+          `/api/admin/support-conversations/${encodeURIComponent(conversationId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ markSeen: true }),
+          }
+        );
+        if (resp.ok) {
+          const data = (await resp.json()) as { conversation?: AdminSupportThreadItem };
+          if (data.conversation) {
+            setSupportConversations((prev) =>
+              prev.map((c) => (c.id === conversationId ? data.conversation! : c))
+            );
+          }
+        }
+        if (isFirebaseConfigured && auth.currentUser) {
+          void markSupportMessagesSeenInFirestore(conversationId, 'agent');
+        }
+      } catch {
+        // Non-fatal receipt update
+      }
+    },
+    [adminToken]
+  );
+
+  const handleToggleSupportOnline = async (nextOnline: boolean) => {
+    if (!adminToken) return;
+    const resp = await fetch('/api/admin/support-status', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ supportOnline: nextOnline }),
+    });
+    const data = (await resp.json()) as { supportOnline?: boolean; error?: string };
+    if (!resp.ok) {
+      throw new Error(data.error || 'Could not update support availability.');
+    }
+    const resolved = data.supportOnline !== false;
+    setSupportOnline(resolved);
+    setWebsiteSettings((prev) => (prev ? { ...prev, supportOnline: resolved } : prev));
+    if (isFirebaseConfigured && auth.currentUser) {
+      void saveSiteSettingsInFirestore({ supportOnline: resolved }).catch(() => undefined);
+    }
+    await Promise.resolve(refreshSiteData());
+    setActionMessage({
+      type: 'ok',
+      text: `Live Support is now ${resolved ? 'Online' : 'Offline'} on the website.`,
+    });
+  };
+
+  const handleAdminChatTyping = useCallback(
+    (conversationId: string, isTyping: boolean) => {
+      if (!adminToken) return;
+      void fetch(`/api/admin/support-conversations/${encodeURIComponent(conversationId)}/typing`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ isTyping }),
+      }).catch(() => undefined);
+      if (isFirebaseConfigured && auth.currentUser) {
+        void setSupportTypingInFirestore(conversationId, 'agent', isTyping);
+      }
+    },
+    [adminToken]
+  );
+
+  const handleSyncFirestoreDefaults = async () => {
+    setSyncingFirestore(true);
+    setActionMessage(null);
+    try {
+      const result = await seedFirestoreDefaultsNonDestructive({
+        bookings: bookingsList,
+        offers: offersList,
+        reviews: reviewsList,
+        inquiries: supportInquiries,
+        scratchSettings: scratchSettingsDraft,
+        scratchRewards: scratchOverview?.rewards || [],
+        promotionSettings: promotionSettingsDraft,
+        siteSettings: websiteSettings,
+      });
+      await recheckFirebaseConnection();
+      setActionMessage({
+        type: 'ok',
+        text: `Non-destructive Firestore sync complete: ${result.createdCount} missing documents initialized.`,
+      });
+      if (adminToken) await loadAdminWorkspace(adminToken);
+    } catch (err) {
+      setActionMessage({
+        type: 'err',
+        text: `Firestore sync failed: ${(err as Error).message}`,
+      });
+    } finally {
+      setSyncingFirestore(false);
     }
   };
 
@@ -988,43 +1438,6 @@ export function AdminOffersPage() {
     }
   };
 
-  const handleBannerUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !adminToken) return;
-    setUploadingBanner(true);
-    setActionMessage(null);
-    try {
-      const reader = new FileReader();
-      const base64 = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.readAsDataURL(file);
-      });
-      const resp = await fetch('/api/admin/offers/upload-banner', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          mimeType: file.type,
-          dataBase64: base64,
-        }),
-      });
-      const data = (await resp.json()) as { url?: string; error?: string };
-      if (!resp.ok || !data.url) {
-        throw new Error(data.error || 'Upload failed.');
-      }
-      setFormState((prev) => ({ ...prev, bannerImageUrl: data.url! }));
-      setActionMessage({ type: 'ok', text: 'Banner uploaded and attached to offer.' });
-    } catch (err) {
-      setActionMessage({ type: 'err', text: (err as Error).message });
-    } finally {
-      setUploadingBanner(false);
-      e.target.value = '';
-    }
-  };
-
   const handleSaveOffer = async (e: FormEvent) => {
     e.preventDefault();
     if (!adminToken) return;
@@ -1080,6 +1493,14 @@ export function AdminOffersPage() {
       const data = (await resp.json()) as { offer?: DynamicOffer; error?: string };
       if (!resp.ok) {
         throw new Error(data.error || 'Could not save offer.');
+      }
+      if (isFirebaseConfigured && auth.currentUser) {
+        void logAdminActivity({
+          action: formState.id ? 'update_offer' : 'create_offer',
+          targetCollection: 'offers',
+          targetId: data.offer?.id || formState.id || null,
+          summary: `${formState.id ? 'Updated' : 'Created'} offer "${payload.title}"`,
+        });
       }
       setEditorOpen(false);
       setActionMessage({
@@ -1167,98 +1588,88 @@ export function AdminOffersPage() {
   }, [offersList, searchQuery, statusFilter]);
 
   // --------------------------------------------------------------------------
-  // Authentication View
+  // Auth Check Guard (prevents dashboard flash prior to verification)
+  // --------------------------------------------------------------------------
+  if (authChecking) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex min-h-screen items-center justify-center bg-[#FAF7F2] px-4"
+      >
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#D2C0A4] border-t-[#B8531E]" />
+        <span className="sr-only">Checking session</span>
+      </div>
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Minimal Standalone Login
   // --------------------------------------------------------------------------
   if (!adminToken) {
     return (
-      <div className="min-h-[82vh] bg-[#FAF7F2] px-5 pt-32 pb-20">
-        <div className="mx-auto max-w-md rounded-xl border border-[#D2C0A4] bg-white p-8 shadow-sm">
-          <div className="flex items-center gap-3 text-[#B8531E]">
-            <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#B8531E]/10">
-              <Lock className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#B8531E]">
-                Reservations Governance
-              </p>
-              <h1 className="font-display text-2xl font-semibold text-[#141210]">
-                Offers Admin Console
-              </h1>
-            </div>
-          </div>
-
-          <p className="mt-4 text-sm text-[#5D554B]">
-            {authStatus?.mode === 'supabase'
-              ? 'Sign in with your authorized Supabase Admin account to manage live offers, promo codes, and redemptions.'
-              : authStatus?.needsFirstRunSetup
-              ? 'Create an initial admin passcode (minimum 8 characters) to lock and manage offers in this workspace.'
-              : 'Enter your Admin Console passcode to manage live promotions, Dubai schedules, and analytics.'}
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF7F2] px-4 py-12">
+        <div className="w-full max-w-md rounded-xl border border-[#D2C0A4] bg-white p-8 shadow-sm">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#141210]">
+            Welcome Back
+          </h1>
+          <p className="mt-1.5 text-sm text-[#5D554B]">
+            Sign in to access your dashboard.
           </p>
 
           <form onSubmit={handleSignInSubmit} className="mt-6 space-y-4">
-            {authStatus?.mode === 'supabase' && (
-              <div>
-                <label
-                  htmlFor="admin-email"
-                  className="block text-xs font-semibold uppercase tracking-wider text-[#5D554B]"
-                >
-                  Admin Email
-                </label>
-                <input
-                  id="admin-email"
-                  type="email"
-                  required
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="admin@yourdomain.com"
-                  className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
-                />
-              </div>
-            )}
-
             <div>
               <label
-                htmlFor="admin-pass"
-                className="block text-xs font-semibold uppercase tracking-wider text-[#5D554B]"
+                htmlFor="admin-email"
+                className="block text-xs font-semibold text-[#5D554B]"
               >
-                {authStatus?.mode === 'supabase'
-                  ? 'Password'
-                  : authStatus?.needsFirstRunSetup
-                  ? 'Create Admin Passcode'
-                  : 'Admin Passcode'}
+                Email Address
               </label>
               <input
-                id="admin-pass"
-                type="password"
+                id="admin-email"
+                type="email"
+                autoComplete="email"
                 required
-                minLength={authStatus?.needsFirstRunSetup ? 8 : 1}
-                value={authPasscode}
-                onChange={(e) => setAuthPasscode(e.target.value)}
-                placeholder="••••••••••••"
-                className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210] focus:border-[#B8531E] focus:outline-none"
               />
             </div>
 
-            {authStatus?.needsFirstRunSetup && (
-              <div>
-                <label
-                  htmlFor="admin-pass-confirm"
-                  className="block text-xs font-semibold uppercase tracking-wider text-[#5D554B]"
-                >
-                  Confirm Passcode
-                </label>
+            <div>
+              <label
+                htmlFor="admin-password"
+                className="block text-xs font-semibold text-[#5D554B]"
+              >
+                Password
+              </label>
+              <div className="relative mt-1.5">
                 <input
-                  id="admin-pass-confirm"
-                  type="password"
+                  id="admin-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
                   required
-                  minLength={8}
-                  value={confirmPasscode}
-                  onChange={(e) => setConfirmPasscode(e.target.value)}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
                   placeholder="••••••••••••"
-                  className="mt-1.5 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
+                  className="w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] py-2.5 pl-3.5 pr-11 text-sm text-[#141210] focus:border-[#B8531E] focus:outline-none"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-[#5D554B] hover:text-[#141210] cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
               </div>
-            )}
+            </div>
 
             {authError && (
               <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
@@ -1268,86 +1679,170 @@ export function AdminOffersPage() {
 
             <button
               type="submit"
-              disabled={authLoading || !authStatus}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#141210] px-5 py-3 text-sm font-semibold text-white hover:bg-[#B8531E] transition-colors cursor-pointer disabled:opacity-60"
+              disabled={authLoading}
+              className="flex w-full items-center justify-center rounded-lg bg-[#141210] px-5 py-3 text-sm font-semibold text-white hover:bg-[#B8531E] transition-colors cursor-pointer disabled:opacity-60"
             >
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {authLoading
-                  ? 'Verifying…'
-                  : authStatus?.needsFirstRunSetup
-                  ? 'Initialize & Sign In'
-                  : 'Sign In to Console'}
-              </span>
+              {authLoading ? 'Signing In…' : 'Sign In'}
             </button>
           </form>
-
-          <div className="mt-6 border-t border-[#E5DAC8] pt-4 text-center">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5D554B] hover:text-[#141210]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Return to Website</span>
-            </Link>
-          </div>
         </div>
       </div>
     );
   }
 
   // --------------------------------------------------------------------------
-  // Authenticated Offers & Analytics Console
+  // Standalone Full-Screen Authenticated Admin Console
   // --------------------------------------------------------------------------
-  return (
-    <div className="min-h-screen bg-[#FAF7F2] pt-24 pb-20 text-[#141210]">
-      <div className="mx-auto max-w-[1400px] px-4 sm:px-8">
-        {/* Top Console Header */}
-        <div className="flex flex-col gap-4 border-b border-[#E5DAC8] pb-6 md:flex-row md:items-center md:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#5D554B]">
-              <Link to="/" className="hover:text-[#141210]">
-                Storefront
-              </Link>
-              <span>/</span>
-              <span className="font-semibold text-[#B8531E]">Operations Admin Console</span>
-              {dubaiDate && (
-                <>
-                  <span>·</span>
-                  <span className="tabular-nums">Dubai Date: {dubaiDate} (GST)</span>
-                </>
-              )}
-              <span>·</span>
-              <span>Sync: {realtimeConnected ? 'Live' : 'Standard'}</span>
-            </div>
-            <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#141210]">
-              Safari Reservations, CRM &amp; Promotions Console
-            </h1>
-            <div className="mt-2 inline-flex items-center gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-semibold">
-              <Database className="h-3.5 w-3.5 shrink-0 text-[#B8531E]" aria-hidden="true" />
-              {authStatus?.mode === 'supabase' ? (
-                <span className="text-[#116B3C]">
-                  Connected to Supabase PostgreSQL · Live Database &amp; Realtime Active
-                </span>
-              ) : (
-                <span className="text-[#92400E]">
-                  Local Preview Store (.data/offers-store.json) · Pending Supabase DB Connection
-                </span>
-              )}
-            </div>
-          </div>
+  const adminNavItems: Array<{
+    id: AdminConsoleTab;
+    label: string;
+    icon: typeof LayoutGrid;
+    badge: number;
+  }> = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid, badge: 0 },
+    {
+      id: 'bookings',
+      label: 'Bookings',
+      icon: Calendar,
+      badge: bookingStats?.pendingBookings ?? 0,
+    },
+    { id: 'customers', label: 'Customers', icon: Users, badge: 0 },
+    { id: 'packages', label: 'Packages & Rates', icon: Package, badge: 0 },
+    { id: 'offers', label: 'Offers Manager', icon: Tag, badge: 0 },
+    { id: 'scratch', label: 'Scratch & Coupons', icon: Gift, badge: 0 },
+    {
+      id: 'live_chat',
+      label: 'Live Chat',
+      icon: MessageCircle,
+      badge: supportConversations.reduce(
+        (sum, c) => sum + (Number(c.unreadCount) || (c.unreadByAdmin ? 1 : 0)),
+        0
+      ),
+    },
+    {
+      id: 'support',
+      label: 'Inquiries',
+      icon: MessageSquare,
+      badge: supportInquiries.filter((i) => i.status === 'new').length,
+    },
+    {
+      id: 'reviews',
+      label: 'Customer Reviews',
+      icon: Star,
+      badge: reviewsList.filter((r) => (r.status || 'approved') === 'pending').length,
+    },
+    { id: 'gallery', label: 'Gallery Media', icon: Image, badge: 0 },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: Bell,
+      badge: unreadNotificationsCount,
+    },
+    { id: 'reports', label: 'Revenue Reports', icon: BarChart3, badge: 0 },
+    { id: 'logs', label: 'Activity Logs', icon: Activity, badge: 0 },
+    { id: 'settings', label: 'Website Settings', icon: Settings, badge: 0 },
+  ];
 
-          <div className="flex flex-wrap items-center gap-2">
+  const activeNavLabel =
+    adminNavItems.find((item) => item.id === activeTab)?.label || 'Dashboard';
+
+  return (
+    <div className="min-h-screen flex bg-[#FAF7F2] text-[#141210]">
+      {/* Standalone Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col border-r border-[#E5DAC8] bg-white h-screen sticky top-0">
+        <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#E5DAC8] px-5">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#B8531E]">
+              Management
+            </p>
+            <p className="font-display text-lg font-semibold text-[#141210]">
+              Admin Portal
+            </p>
+          </div>
+        </div>
+
+        <nav
+          aria-label="Admin Navigation"
+          className="flex-1 overflow-y-auto px-3 py-4 flex flex-col gap-1"
+        >
+          {adminNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  if (item.id === 'live_chat') setLiveChatAlert(null);
+                }}
+                className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#141210] text-white'
+                    : 'text-[#5D554B] hover:bg-[#FAF7F2] hover:text-[#141210]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </span>
+                {item.badge > 0 && (
+                  <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="shrink-0 border-t border-[#E5DAC8] p-4 space-y-3 bg-[#FAF7F2]/60">
+          {adminIdentityEmail && (
+            <div className="min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#5D554B]">
+                Signed in
+              </p>
+              <p className="truncate text-xs font-semibold text-[#141210]">
+                {adminIdentityEmail}
+              </p>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-xs font-semibold text-[#5D554B] hover:text-[#141210] hover:bg-[#F2ECE1] cursor-pointer"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Standalone Workspace Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#E5DAC8] bg-white/95 backdrop-blur px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              aria-label="Open admin navigation drawer"
-              className="inline-flex lg:hidden items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[40px]"
+              aria-label="Open navigation menu"
+              className="inline-flex lg:hidden items-center justify-center rounded-lg border border-[#D2C0A4] bg-white p-2 text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[40px] min-w-[40px]"
             >
               <Menu className="h-4 w-4" aria-hidden="true" />
-              <span>Menu</span>
             </button>
+            <div className="min-w-0">
+              <h1 className="font-display text-lg sm:text-xl font-semibold tracking-tight text-[#141210] truncate">
+                {activeNavLabel}
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-[#5D554B]">
+                {dubaiDate && <span className="tabular-nums">Dubai Date: {dubaiDate} (GST)</span>}
+                {dubaiDate && <span>·</span>}
+                <span>Sync: {realtimeConnected ? 'Live' : 'Standard'}</span>
+              </div>
+            </div>
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('notifications')}
@@ -1391,13 +1886,48 @@ export function AdminOffersPage() {
             <button
               type="button"
               onClick={() => void handleSignOut()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-white px-3.5 py-2 text-xs font-semibold text-[#5D554B] hover:text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[40px]"
+              className="inline-flex lg:hidden items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-xs font-semibold text-[#5D554B] hover:text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[40px]"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Sign Out</span>
             </button>
           </div>
-        </div>
+        </header>
+
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+
+        {liveChatAlert && (
+          <div
+            role="status"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#B8531E]/40 bg-[#B8531E]/10 px-4 py-3 text-xs font-semibold text-[#141210]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#B8531E]" aria-hidden="true" />
+              <span className="truncate">
+                New live message from <strong>{liveChatAlert.customerName}</strong>: &ldquo;{liveChatAlert.preview}&rdquo;
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('live_chat');
+                  setLiveChatAlert(null);
+                }}
+                className="rounded-md bg-[#B8531E] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#943F13] cursor-pointer"
+              >
+                Open Live Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setLiveChatAlert(null)}
+                className="p-1 text-[#5D554B] hover:text-[#141210] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {actionMessage && (
           <div
@@ -1430,54 +1960,23 @@ export function AdminOffersPage() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="h-full w-72 max-w-[85vw] bg-[#FAF7F2] border-r border-[#D2C0A4] p-5 overflow-y-auto shadow-2xl space-y-4"
+              className="flex h-full w-72 max-w-[85vw] flex-col bg-white border-r border-[#D2C0A4] shadow-2xl"
             >
-              <div className="flex items-center justify-between border-b border-[#E5DAC8] pb-3">
+              <div className="flex items-center justify-between border-b border-[#E5DAC8] px-5 py-4">
                 <span className="font-display text-lg font-semibold text-[#141210]">
-                  Admin Sections
+                  Admin Portal
                 </span>
                 <button
                   type="button"
                   onClick={() => setMobileNavOpen(false)}
-                  className="rounded-lg border border-[#D2C0A4] bg-white p-1.5 text-[#5D554B] cursor-pointer"
+                  aria-label="Close navigation menu"
+                  className="rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] p-1.5 text-[#5D554B] cursor-pointer"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
-              <nav aria-label="Mobile Admin Navigation" className="flex flex-col gap-1.5">
-                {[
-                  { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid, badge: 0 },
-                  {
-                    id: 'bookings',
-                    label: 'Bookings',
-                    icon: Calendar,
-                    badge: bookingStats?.pendingBookings ?? 0,
-                  },
-                  { id: 'customers', label: 'Customers', icon: Users, badge: 0 },
-                  { id: 'packages', label: 'Packages & Rates', icon: Package, badge: 0 },
-                  { id: 'offers', label: 'Offers Manager', icon: Tag, badge: 0 },
-                  { id: 'scratch', label: 'Scratch & Coupons', icon: Gift, badge: 0 },
-                  {
-                    id: 'support',
-                    label: 'Support Inbox',
-                    icon: MessageSquare,
-                    badge: supportInquiries.filter((i) => i.status === 'new').length,
-                  },
-                  {
-                    id: 'reviews',
-                    label: 'Customer Reviews',
-                    icon: Star,
-                    badge: reviewsList.filter((r) => (r.status || 'approved') === 'pending').length,
-                  },
-                  {
-                    id: 'notifications',
-                    label: 'Notifications',
-                    icon: Bell,
-                    badge: unreadNotificationsCount,
-                  },
-                  { id: 'reports', label: 'Revenue Reports', icon: BarChart3, badge: 0 },
-                  { id: 'settings', label: 'Website Settings', icon: Settings, badge: 0 },
-                ].map((item) => {
+              <nav aria-label="Mobile Admin Navigation" className="flex-1 overflow-y-auto p-4 flex flex-col gap-1.5">
+                {adminNavItems.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.id;
                   return (
@@ -1485,13 +1984,14 @@ export function AdminOffersPage() {
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        setActiveTab(item.id as AdminConsoleTab);
+                        setActiveTab(item.id);
+                        if (item.id === 'live_chat') setLiveChatAlert(null);
                         setMobileNavOpen(false);
                       }}
                       className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#141210] text-white'
-                          : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
+                          : 'border border-[#E5DAC8] bg-[#FAF7F2] text-[#5D554B] hover:text-[#141210]'
                       }`}
                     >
                       <span className="flex items-center gap-2">
@@ -1507,197 +2007,33 @@ export function AdminOffersPage() {
                   );
                 })}
               </nav>
+              <div className="border-t border-[#E5DAC8] p-4 bg-[#FAF7F2]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    void handleSignOut();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#D2C0A4] bg-white px-3 py-2 text-xs font-semibold text-[#5D554B] hover:text-[#141210] cursor-pointer"
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
 
-        {/* Workspace Layout: Sticky Desktop Sidebar + Main Canvas */}
-        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <aside className="hidden lg:block lg:col-span-3 xl:col-span-2">
-            <nav
-              aria-label="Admin Sections"
-              className="sticky top-24 flex flex-col gap-1.5"
-            >
-              <button
-                type="button"
-                onClick={() => setActiveTab('dashboard')}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'dashboard'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <LayoutGrid className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Dashboard</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('bookings')}
-                className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'bookings'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Calendar className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Bookings</span>
-                </span>
-                {(bookingStats?.pendingBookings ?? 0) > 0 && (
-                  <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                    {bookingStats?.pendingBookings}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('customers')}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'customers'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Customers</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('packages')}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'packages'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <Package className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Packages &amp; Rates</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('offers')}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'offers'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <Tag className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Offers Manager</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('scratch')}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'scratch'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <Gift className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Scratch &amp; Coupons</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('support')}
-                className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'support'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Support Inbox</span>
-                </span>
-                {supportInquiries.filter((i) => i.status === 'new').length > 0 && (
-                  <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                    {supportInquiries.filter((i) => i.status === 'new').length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('reviews')}
-                className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'reviews'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Star className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Customer Reviews</span>
-                </span>
-                {reviewsList.filter((r) => (r.status || 'approved') === 'pending').length > 0 && (
-                  <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                    {reviewsList.filter((r) => (r.status || 'approved') === 'pending').length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('notifications')}
-                className={`flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'notifications'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Notifications</span>
-                </span>
-                {unreadNotificationsCount > 0 && (
-                  <span className="rounded-full bg-[#B8531E] px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                    {unreadNotificationsCount}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('reports')}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'reports'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Revenue Reports</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('settings')}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  activeTab === 'settings'
-                    ? 'bg-[#141210] text-white'
-                    : 'border border-[#E5DAC8] bg-white text-[#5D554B] hover:text-[#141210]'
-                }`}
-              >
-                <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Website Settings</span>
-              </button>
-            </nav>
-          </aside>
-
-          <div className="lg:col-span-9 xl:col-span-10">
+        <div>
+          <div className="min-w-0">
             {activeTab === 'dashboard' ? (
               <AdminDashboardOverviewPanel
                 stats={bookingStats}
                 bookings={bookingsList}
                 supportInquiries={supportInquiries}
+                supportConversationsCount={supportConversations.length}
                 scratchOverview={scratchOverview}
+                revenueReport={revenueReport}
                 notifications={notificationsList}
                 pendingReviewsCount={
                   reviewsList.filter((r) => (r.status || 'approved') === 'pending').length
@@ -1720,10 +2056,23 @@ export function AdminOffersPage() {
                 packages={adminPackages.length > 0 ? adminPackages : packages}
                 onSavePackage={handleSavePackageOverride}
               />
+            ) : activeTab === 'live_chat' ? (
+              <AdminLiveChatPanel
+                conversations={supportConversations}
+                supportOnline={supportOnline}
+                onToggleOnline={handleToggleSupportOnline}
+                onSendReply={handleSendSupportReply}
+                onUpdateStatus={handleUpdateSupportConvStatus}
+                onMarkSeen={handleMarkLiveChatSeen}
+                onAdminTyping={handleAdminChatTyping}
+              />
             ) : activeTab === 'support' ? (
               <AdminSupportInboxPanel
                 inquiries={supportInquiries}
                 onUpdateInquiry={handleUpdateAdminSupportInquiry}
+                supportConversations={supportConversations}
+                onSendSupportReply={handleSendSupportReply}
+                onUpdateSupportConvStatus={handleUpdateSupportConvStatus}
               />
             ) : activeTab === 'reviews' ? (
               <AdminReviewsModerationPanel
@@ -1733,6 +2082,14 @@ export function AdminOffersPage() {
                 onImportReviews={handleImportAdminReviews}
                 onDeleteReview={handleDeleteAdminReview}
               />
+            ) : activeTab === 'gallery' ? (
+              <AdminGalleryPanel
+                items={galleryItems.length > 0 ? galleryItems : allGallery}
+                onSaveItem={handleSaveGalleryItem}
+                onDeleteItem={handleDeleteGalleryItem}
+              />
+            ) : activeTab === 'logs' ? (
+              <AdminActivityLogsPanel logs={activityLogs} />
             ) : activeTab === 'notifications' ? (
               <AdminNotificationsPanel
                 notifications={notificationsList}
@@ -1744,6 +2101,24 @@ export function AdminOffersPage() {
               <AdminWebsiteSettingsPanel
                 settings={websiteSettings}
                 onSaveSettings={handleSaveWebsiteSettings}
+                firebaseStatus={{
+                  projectId: '',
+                  firestoreReachable: firebaseConnectionState.firestoreReachable,
+                  firestoreCode: null,
+                  firestoreMessage: null,
+                  hasServerServiceAccount: false,
+                }}
+                onTestFirebase={async () => {
+                  const res = await recheckFirebaseConnection();
+                  setActionMessage({
+                    type: res.firestoreReachable ? 'ok' : 'err',
+                    text: res.firestoreReachable
+                      ? 'Cloud database connection verified.'
+                      : 'Cloud database is currently on standby. Local records remain active.',
+                  });
+                }}
+                onSyncFirestoreDefaults={handleSyncFirestoreDefaults}
+                syncingFirestore={syncingFirestore}
               />
             ) : activeTab === 'offers' ? (
               <div className="space-y-5">
@@ -2290,38 +2665,73 @@ export function AdminOffersPage() {
                     <h2 className="font-display text-xl font-semibold text-[#141210]">
                       Scratch Coupon Redemption History
                     </h2>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadCsvFile(
-                          `dubai-safari-scratch-redemptions-${new Date().toISOString().slice(0, 10)}.csv`,
-                          [
-                            'Booking Reference',
-                            'Coupon Code',
-                            'Reward',
-                            'Customer',
-                            'Package ID',
-                            'Tour Date',
-                            'Discount AED',
-                            'Final Total AED',
-                          ],
-                          (scratchOverview?.redemptions || []).map((rd) => [
-                            rd.bookingReference,
-                            rd.couponCode,
-                            rd.rewardTitle || rd.rewardId,
-                            rd.customerIdentifier,
-                            rd.packageId,
-                            rd.travelDate,
-                            rd.discountAmountAed,
-                            rd.finalAmountAed,
-                          ])
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer"
-                    >
-                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Export Redemptions CSV</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadCsvFile(
+                            `dubai-safari-scratch-redemptions-${new Date().toISOString().slice(0, 10)}.csv`,
+                            [
+                              'Booking Reference',
+                              'Coupon Code',
+                              'Reward',
+                              'Customer',
+                              'Package ID',
+                              'Tour Date',
+                              'Discount AED',
+                              'Final Total AED',
+                            ],
+                            (scratchOverview?.redemptions || []).map((rd) => [
+                              rd.bookingReference,
+                              rd.couponCode,
+                              rd.rewardTitle || rd.rewardId,
+                              rd.customerIdentifier,
+                              rd.packageId,
+                              rd.travelDate,
+                              rd.discountAmountAed,
+                              rd.finalAmountAed,
+                            ])
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>CSV</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadExcelFile(
+                            `dubai-safari-scratch-redemptions-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                            'Scratch Redemptions',
+                            [
+                              'Booking Reference',
+                              'Coupon Code',
+                              'Reward',
+                              'Customer',
+                              'Package ID',
+                              'Tour Date',
+                              'Discount AED',
+                              'Final Total AED',
+                            ],
+                            (scratchOverview?.redemptions || []).map((rd) => [
+                              rd.bookingReference,
+                              rd.couponCode,
+                              rd.rewardTitle || rd.rewardId,
+                              rd.customerIdentifier,
+                              rd.packageId,
+                              rd.travelDate,
+                              rd.discountAmountAed,
+                              rd.finalAmountAed,
+                            ])
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#116B3C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0C502C] cursor-pointer"
+                      >
+                        <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Excel</span>
+                      </button>
+                    </div>
                   </div>
                   {(scratchOverview?.redemptions || []).length === 0 ? (
                     <div className="p-8 text-center text-xs text-[#5D554B]">
@@ -2398,7 +2808,7 @@ export function AdminOffersPage() {
                 </div>
 
                 {reportsSubTab === 'revenue' ? (
-                  <AdminRevenueReportsPanel report={revenueReport} />
+                  <AdminRevenueReportsPanel report={revenueReport} paymentRecords={paymentRecords} />
                 ) : (
                   <div className="space-y-6">
                     <div className="rounded-xl border border-[#D2C0A4] bg-white shadow-xs overflow-hidden">
@@ -2503,6 +2913,7 @@ export function AdminOffersPage() {
         )}
           </div>
         </div>
+        </main>
       </div>
 
       {/* Create / Edit Offer Modal */}
@@ -2803,32 +3214,22 @@ export function AdminOffersPage() {
                 </div>
               </div>
 
-              {/* Banner Upload & URL */}
+              {/* Banner Image URL */}
               <div className="grid grid-cols-1 gap-4 border-t border-[#E5DAC8] pt-5 sm:grid-cols-12">
                 <div className="sm:col-span-6">
                   <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
-                    Banner Image URL or Upload (JPG/PNG/WebP/AVIF &le; 5MB)
+                    Banner Image URL (Optional)
                   </label>
-                  <div className="mt-1 flex gap-2">
+                  <div className="mt-1">
                     <input
                       type="text"
                       value={formState.bannerImageUrl}
                       onChange={(e) =>
                         setFormState((p) => ({ ...p, bannerImageUrl: e.target.value }))
                       }
-                      placeholder="https://... or upload image"
+                      placeholder="https://... or /assets/..."
                       className="w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-2 text-xs text-[#141210]"
                     />
-                    <label className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#141210] bg-white px-3 py-2 text-xs font-semibold text-[#141210] hover:bg-[#FAF7F2] cursor-pointer">
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{uploadingBanner ? 'Uploading…' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,image/avif"
-                        onChange={(e) => void handleBannerUpload(e)}
-                        className="sr-only"
-                      />
-                    </label>
                   </div>
                 </div>
 

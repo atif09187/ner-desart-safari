@@ -19,7 +19,7 @@ export function toAvifUrl(src: string): string | null {
 
 /**
  * Serves modern AVIF and WebP variants via <picture> for all bundled local assets
- * while falling back cleanly to the optimized JPEG or any remote Supabase Storage URL.
+ * while falling back cleanly to the optimized JPEG or any remote Firebase Storage URL.
  */
 export function OptimizedImage({
   src,

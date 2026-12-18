@@ -30,9 +30,6 @@ export function isValidHttpUrl(url: string): boolean {
 export function isValidReviewPhotoSrc(src: string): boolean {
   const trimmed = src.trim();
   if (!trimmed) return false;
-  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-    return true;
-  }
   return isValidHttpUrl(trimmed);
 }
 
@@ -134,17 +131,6 @@ export function buildDynamicWhatsAppUrl(
   return buildBusinessWhatsAppUrl(customMessage);
 }
 
-function readFileAsDataUrl(file: File): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve(typeof reader.result === 'string' ? reader.result : undefined);
-    };
-    reader.onerror = () => resolve(undefined);
-    reader.readAsDataURL(file);
-  });
-}
-
 export const localSiteService = {
   async submitCustomerReview(params: {
     customerName: string;
@@ -156,7 +142,6 @@ export const localSiteService = {
     packageName?: string;
     travelDate?: string;
     travelerType?: string;
-    photoFile?: File | null;
     honeypot?: string;
     formLoadedAt?: number;
     clientRequestId?: string;
@@ -204,25 +189,6 @@ export const localSiteService = {
       };
     }
 
-    let photoUrl: string | undefined;
-    if (params.photoFile) {
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(params.photoFile.type)) {
-        return {
-          ok: false,
-          isVerifiedBooking: false,
-          error: 'Please upload a JPG, PNG, or WebP photo.',
-        };
-      }
-      if (params.photoFile.size > 3 * 1024 * 1024) {
-        return {
-          ok: false,
-          isVerifiedBooking: false,
-          error: 'Photo exceeds the 3 MB size limit.',
-        };
-      }
-      photoUrl = await readFileAsDataUrl(params.photoFile);
-    }
-
     try {
       const resp = await fetch('/api/reviews', {
         method: 'POST',
@@ -237,7 +203,6 @@ export const localSiteService = {
           packageName: params.packageName || undefined,
           travelDate: params.travelDate?.trim() || undefined,
           travelerType: params.travelerType?.trim() || undefined,
-          photoUrl,
           website: params.honeypot || '',
           formLoadedAt: params.formLoadedAt,
           clientRequestId: params.clientRequestId,
@@ -259,6 +224,10 @@ export const localSiteService = {
           error: data.error || 'Unable to submit your review right now. Please try again.',
         };
       }
+
+      void import('./firebase-service')
+        .then(({ syncReviewToFirestore }) => syncReviewToFirestore(data.review!))
+        .catch(() => undefined);
 
       return {
         ok: true,

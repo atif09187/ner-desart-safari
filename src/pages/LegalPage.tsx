@@ -31,7 +31,7 @@ const LEGAL_COPY: Record<LanguageCode, Record<'privacy' | 'terms' | 'cancellatio
         },
         {
           heading: 'Browser Preferences & WhatsApp Coordination',
-          body: 'In-progress booking selections, language preferences, and inquiry notes may be stored locally on your device for convenience. Confirmed booking summaries are sent directly by you to our Reservations Desk via WhatsApp.',
+          body: 'In-progress booking selections, language preferences, and inquiry notes may be stored locally on your device for convenience. Confirmed booking summaries are sent directly to our Reservations team via WhatsApp or our booking form.',
         },
       ],
     },
@@ -87,7 +87,7 @@ const LEGAL_COPY: Record<LanguageCode, Record<'privacy' | 'terms' | 'cancellatio
         },
         {
           heading: 'تفضيلات المتصفح والتنسيق عبر واتساب',
-          body: 'قد يتم حفظ اختيارات الحجز الجارية وتفضيلات اللغة على جهازك لراحتك، بينما يتم إرسال ملخص الحجز مباشرة من قبلك إلى مكتب الحجوزات عبر واتساب.',
+          body: 'قد يتم حفظ اختيارات الحجز الجارية وتفضيلات اللغة على جهازك لراحتك، بينما يتم إرسال ملخص الحجز مباشرة من قبلك إلى فريق الحجوزات عبر واتساب.',
         },
       ],
     },
@@ -143,7 +143,7 @@ const LEGAL_COPY: Record<LanguageCode, Record<'privacy' | 'terms' | 'cancellatio
         },
         {
           heading: 'ब्राउज़र प्राथमिकताएँ और व्हाट्सएप समन्वय',
-          body: 'आपकी सुविधा के लिए बुकिंग चयन और भाषा प्राथमिकता आपके डिवाइस पर सहेजे जा सकते हैं। बुकिंग सारांश आपके द्वारा सीधे व्हाट्सएप पर हमारे आरक्षण डेस्क को भेजा जाता है।',
+          body: 'आपकी सुविधा के लिए बुकिंग चयन और भाषा प्राथमिकता आपके डिवाइस पर सहेजे जा सकते हैं। बुकिंग सारांश आपके द्वारा सीधे व्हाट्सएप पर हमारी आरक्षण टीम को भेजा जाता है।',
         },
       ],
     },

@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -7,150 +7,21 @@ import {
   Mail,
   MapPin,
   Phone,
-  Send,
-  Sparkles,
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
-import { getLocalizedSupportPrompts } from '../i18n/package-translations';
-import { localSiteService } from '../services/site-data';
-import { SupportConversation, SupportMessage } from '../types/site';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
-import { isValidEmail } from '../utils/pricing-engine';
-import { CustomSelect } from '../components/CustomSelect';
+import { LiveSupportChat } from '../components/LiveSupportChat';
 import { useScrollReveal } from '../utils/scroll-reveal';
 
 export function SupportPage() {
   const { t, language } = useLanguage();
   const { siteSettings, buildWhatsAppUrl } = useSiteData();
   const pageRef = useRef<HTMLDivElement>(null);
-  const [conversation, setConversation] = useState<SupportConversation | null>(null);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [whatsapp, setWhatsapp] = useState('');
-  const [topic, setTopic] = useState('Package & Pricing Inquiry');
-  const [messageInput, setMessageInput] = useState('');
-  const [formError, setFormError] = useState('');
 
-  const scrollEndRef = useRef<HTMLDivElement>(null);
-  const quickPrompts = getLocalizedSupportPrompts(language);
+  const supportWhatsAppHref = buildWhatsAppUrl();
 
-  useEffect(() => {
-    const existing = localSiteService.loadSupportConversation();
-    if (existing) {
-      setConversation(existing);
-      setName(existing.customerName);
-      setEmail(existing.customerEmail);
-      setWhatsapp(existing.customerWhatsapp || '');
-      if (existing.topic) setTopic(existing.topic);
-    }
-  }, []);
-
-  useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [conversation?.messages.length]);
-
-  const sendCustomerMessage = (textToSend: string) => {
-    const cleanName = name.trim();
-    const cleanEmail = email.trim();
-    if (cleanName.length < 2) {
-      setFormError(t.booking.step4.validationName);
-      return;
-    }
-    if (cleanEmail && !isValidEmail(cleanEmail)) {
-      setFormError(t.booking.step4.validationEmail);
-      return;
-    }
-
-    setFormError('');
-    const convId = conversation?.id || `conv_${Date.now()}`;
-    const nowIso = new Date().toISOString();
-    const userMsg: SupportMessage = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      conversationId: convId,
-      sender: 'customer',
-      text: textToSend,
-      timestamp: nowIso,
-    };
-
-    const existingMessages: SupportMessage[] = conversation?.messages || [];
-    const updated: SupportConversation = {
-      id: convId,
-      customerName: cleanName,
-      customerEmail: cleanEmail,
-      customerWhatsapp: whatsapp.trim() || undefined,
-      topic,
-      updatedAt: nowIso,
-      messages: [...existingMessages, userMsg],
-    };
-
-    setConversation(updated);
-    localSiteService.saveSupportConversation(updated);
-    setMessageInput('');
-
-    void fetch('/api/support-inquiries', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        source: 'support',
-        customerName: cleanName,
-        customerEmail: cleanEmail,
-        customerPhone: whatsapp.trim(),
-        topic,
-        message: textToSend,
-      }),
-    }).catch(() => {
-      // Keep local support thread smooth even offline
-    });
-
-    const waHref = buildWhatsAppUrl(
-      [
-        `Hello ${siteSettings.brandName} Support,`,
-        `Name: ${cleanName}`,
-        cleanEmail ? `Email: ${cleanEmail}` : null,
-        whatsapp.trim() ? `Phone: ${whatsapp.trim()}` : null,
-        `Topic: ${topic}`,
-        `Question: ${textToSend}`,
-      ]
-        .filter(Boolean)
-        .join('\n')
-    );
-    void waHref;
-  };
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const text = messageInput.trim();
-    if (!text) return;
-    sendCustomerMessage(text);
-  };
-
-  const handleResetThread = () => {
-    setConversation(null);
-    setFormError('');
-    localSiteService.clearSupportConversation();
-  };
-
-  const formatTime = (iso: string) => {
-    try {
-      const locale = language === 'ar' ? 'ar-AE' : language === 'hi' ? 'hi-IN' : 'en-US';
-      return new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return '';
-    }
-  };
-
-  const lastCustomerMsg = [...(conversation?.messages || [])]
-    .reverse()
-    .find((m) => m.sender === 'customer');
-
-  const supportWhatsAppHref = buildWhatsAppUrl(
-    conversation
-      ? `Support Inquiry from ${conversation.customerName} (${conversation.topic || 'Safari Support'}): ${lastCustomerMsg?.text || ''}`
-      : undefined
-  );
-
-  useScrollReveal(pageRef, [Boolean(conversation), language]);
+  useScrollReveal(pageRef, [language]);
 
   return (
     <div ref={pageRef} className="bg-[#FAF7F2] pt-28 pb-24 min-h-screen overflow-x-clip">
@@ -200,199 +71,18 @@ export function SupportPage() {
           </p>
         </div>
 
-        {/* Main Full-Page Two-Column Support Experience */}
+        {/* Main Support Layout */}
         <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-12">
-          {/* Left: Support Composer & Local Note Thread */}
+          {/* Left: Real-Time Live Support Chat */}
           <section
-            aria-label={t.supportPage.title}
+            aria-label={t.nav.support}
             data-scroll-reveal
-            className="reveal-left lg:col-span-8 flex flex-col overflow-hidden rounded-2xl border border-[#D2C0A4] bg-white shadow-sm"
+            className="reveal-left lg:col-span-8"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#141210] px-6 py-4 text-white">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#B8531E]/20 text-[#E4B36C]">
-                  <Headset className="h-5 w-5" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2 className="font-sans text-base font-semibold text-white">
-                    {t.nav.support}
-                  </h2>
-                  <p className="text-xs text-[#D2C0A4]">
-                    {siteSettings.brandName} · {siteSettings.operatingHours}
-                  </p>
-                </div>
-              </div>
-
-              {conversation && (
-                <button
-                  type="button"
-                  onClick={handleResetThread}
-                  className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-medium text-[#E7DED2] hover:bg-white/10 cursor-pointer"
-                >
-                  {t.supportPage.clearChat}
-                </button>
-              )}
-            </div>
-
-            {/* Messages Area */}
-            <div className="flex-1 min-h-[300px] max-h-[440px] overflow-y-auto bg-[#FAF7F2]/60 p-6 space-y-4">
-              {(!conversation || conversation.messages.length === 0) && (
-                <div className="rounded-xl border border-[#E5DAC8] bg-white p-4 text-sm leading-relaxed text-[#221E1A] shadow-xs">
-                  <p className="font-semibold text-[#141210] mb-1">{t.supportPage.directDeskBanner}</p>
-                  <p>{t.supportPage.subtitle}</p>
-                </div>
-              )}
-
-              {conversation?.messages.map((msg) => (
-                <div key={msg.id} className="flex flex-col items-end">
-                  <span className="mb-1 text-[11px] font-medium text-[#5D554B]">
-                    {conversation.customerName}
-                  </span>
-                  <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-be-sm bg-[#B8531E] px-4 py-3 text-sm leading-relaxed text-white">
-                    {msg.text}
-                  </div>
-                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[#5D554B] tabular-nums">
-                    <Clock className="h-3 w-3 text-[#5D554B]" aria-hidden="true" />
-                    <span>{formatTime(msg.timestamp)}</span>
-                    <span>· {t.supportPage.savedLocallyTag}</span>
-                  </div>
-                </div>
-              ))}
-
-              {conversation && conversation.messages.length > 0 && (
-                <div className="rounded-xl border border-[#116B3C]/30 bg-[#116B3C]/10 p-4 text-xs text-[#141210] flex flex-wrap items-center justify-between gap-3">
-                  <span>
-                    {t.supportPage.directDeskBanner} (<strong>{siteSettings.whatsappDisplay}</strong>)
-                  </span>
-                  <a
-                    href={supportWhatsAppHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#116B3C] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0C502C]"
-                  >
-                    <WhatsAppIcon className="h-3.5 w-3.5" />
-                    <span>{t.supportPage.continueOnWhatsapp}</span>
-                  </a>
-                </div>
-              )}
-
-              <div ref={scrollEndRef} />
-            </div>
-
-            {/* Composer Form */}
-            <form onSubmit={handleSubmit} className="border-t border-[#E5DAC8] bg-white p-6 space-y-4">
-              {!conversation && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="sup-name" className="block text-xs font-semibold text-[#5D554B]">
-                      {t.contactPage.nameLabel} *
-                    </label>
-                    <input
-                      id="sup-name"
-                      type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder={t.booking.step4.fullNamePlaceholder}
-                      required
-                      className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="sup-email" className="block text-xs font-semibold text-[#5D554B]">
-                      {t.booking.step4.emailLabel}
-                    </label>
-                    <input
-                      id="sup-email"
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder={t.booking.step4.emailPlaceholder}
-                      className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="sup-whatsapp"
-                      className="block text-xs font-semibold text-[#5D554B]"
-                    >
-                      {t.contactPage.phoneFieldLabel}
-                    </label>
-                    <input
-                      id="sup-whatsapp"
-                      type="tel"
-                      value={whatsapp}
-                      onChange={(e) => setWhatsapp(e.target.value)}
-                      placeholder={siteSettings.phoneDisplay}
-                      className="mt-1 w-full rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2.5 text-sm text-[#141210]"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="sup-topic" className="block text-xs font-semibold text-[#5D554B] mb-1">
-                      {t.contactPage.topicLabel}
-                    </label>
-                    <CustomSelect
-                      id="sup-topic"
-                      label={t.contactPage.topicLabel}
-                      value={topic}
-                      onChange={setTopic}
-                      options={[
-                        { value: 'Package & Pricing Inquiry', label: t.packagesPage.filterAll },
-                        { value: 'Dubai Hotel Pickup', label: t.booking.step4.pickupLocationLabel },
-                        { value: 'Private 4x4 & Group Booking', label: t.packagesPage.filterPrivate },
-                        { value: 'Quad Bike & Dune Buggy', label: t.packagesPage.filterBuggy },
-                        { value: 'Booking Modification / Cancellation', label: t.footer.cancellationPolicy },
-                      ]}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[#5D554B]">
-                  <Sparkles className="h-3.5 w-3.5 text-[#B8531E]" aria-hidden="true" />
-                  <span>{t.supportPage.quickTopicsLabel}</span>
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {quickPrompts.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => setMessageInput(prompt)}
-                      className="rounded-lg border border-[#E5DAC8] bg-[#FAF7F2] px-3 py-1.5 text-xs font-medium text-[#221E1A] hover:border-[#B8531E] cursor-pointer"
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {formError && (
-                <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
-                  {formError}
-                </p>
-              )}
-
-              <div className="flex flex-col sm:flex-row gap-3">
-                <input
-                  type="text"
-                  value={messageInput}
-                  onChange={(e) => setMessageInput(e.target.value)}
-                  placeholder={t.supportPage.inputPlaceholder}
-                  aria-label={t.supportPage.inputPlaceholder}
-                  className="flex-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-4 py-3 text-sm text-[#141210] placeholder:text-[#5D554B]"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#116B3C] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0C502C] cursor-pointer"
-                >
-                  <span>{t.supportPage.sendToDesk}</span>
-                  <Send className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
-                </button>
-              </div>
-            </form>
+            <LiveSupportChat variant="page" />
           </section>
 
-          {/* Right: Direct WhatsApp & Concierge Details */}
+          {/* Right: Direct WhatsApp & Support Contact Details */}
           <aside data-scroll-reveal data-reveal-delay="80" className="reveal-right lg:col-span-4 space-y-6">
             <div className="rounded-2xl border border-[#116B3C]/25 bg-white p-6 shadow-sm">
               <div className="flex items-center gap-3">

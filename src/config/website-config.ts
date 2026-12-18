@@ -422,6 +422,6 @@ export const GENERAL_FAQS = [
   {
     question: 'How do online bookings and confirmation work?',
     answer:
-      'Select your package, travel date, and guest counts to see an instant AED price breakdown, then click Send Booking via WhatsApp to submit your complete itinerary directly to our Dubai Reservations Desk.',
+      'Select your package, travel date, and guest counts to see an instant AED price breakdown, then submit your booking request or message our Dubai Reservations team on WhatsApp.',
   },
 ];

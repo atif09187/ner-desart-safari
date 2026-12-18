@@ -1,0 +1,429 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator account mapped to Firebase Auth UID and custom claims.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["super_admin", "offer_admin", "analyst"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Desert safari booking record with guest counts, pricing breakdown, coupon attribution, and order/payment status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "bookingReference": { "type": "string", "minLength": 5, "maxLength": 40, "pattern": "^[A-Z0-9-]+$" },
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "packageName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "travelDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "preferredTime": { "type": "string", "maxLength": 80 },
+        "adults": { "type": "integer" },
+        "smallChildren": { "type": "integer" },
+        "olderChildren": { "type": "integer" },
+        "privateVehicle": { "type": "boolean" },
+        "vehiclesCount": { "type": "integer" },
+        "selectedAddOns": { "type": "array" },
+        "pickupLocation": { "type": "string", "maxLength": 240 },
+        "pickupDetails": { "type": "string", "maxLength": 300 },
+        "specialRequests": { "type": "string", "maxLength": 1000 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 5, "maxLength": 60 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "originalAmountAed": { "type": "number" },
+        "packageDiscountAed": { "type": "number" },
+        "promoDiscountAed": { "type": "number" },
+        "finalAmountAed": { "type": "number" },
+        "appliedOfferId": { "type": "string", "maxLength": 128 },
+        "appliedOfferTitle": { "type": "string", "maxLength": 160 },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "scratchClaimId": { "type": "string", "maxLength": 128 },
+        "bookingStatus": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "deposit_paid", "paid", "refunded"] },
+        "paymentMethod": { "type": "string", "enum": ["pay_on_pickup", "card", "bank_transfer", "cash"] },
+        "bookingChannel": { "type": "string", "enum": ["direct_request", "whatsapp_inquiry"] },
+        "clientRequestId": { "type": "string", "maxLength": 128 },
+        "visitorKey": { "type": "string", "maxLength": 128 },
+        "adminNotes": { "type": "string", "maxLength": 1000 },
+        "whatsappDispatched": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "bookingReference",
+        "packageId",
+        "packageName",
+        "travelDate",
+        "adults",
+        "customerName",
+        "customerPhone",
+        "finalAmountAed",
+        "bookingStatus",
+        "paymentStatus",
+        "paymentMethod",
+        "bookingChannel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Aggregated CRM customer record linked to bookings.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 60 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "bookingsCount": { "type": "integer" },
+        "confirmedBookingsCount": { "type": "integer" },
+        "totalSpentAed": { "type": "number" },
+        "totalSavedAed": { "type": "number" },
+        "lastTourDate": { "type": "string", "maxLength": 40 },
+        "lastBookedAt": { "type": "string", "format": "date-time" },
+        "bookingReferences": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "customerName", "bookingsCount", "totalSpentAed", "updatedAt"]
+    },
+    "ContactInquiry": {
+      "title": "ContactInquiry",
+      "description": "Customer inquiry submitted from the Contact or Support forms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "inquiryReference": { "type": "string", "maxLength": 40 },
+        "source": { "type": "string", "enum": ["support", "contact"] },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 60 },
+        "topic": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "minLength": 3, "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["new", "read", "in_progress", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 2000 },
+        "clientRequestId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "source", "customerName", "message", "status", "createdAt", "updatedAt"]
+    },
+    "SupportConversation": {
+      "title": "SupportConversation",
+      "description": "Real-time customer support conversation header with strict customer ownership.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "visitorKey": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerWhatsapp": { "type": "string", "maxLength": 60 },
+        "topic": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["open", "pending", "resolved", "new", "read", "in_progress"] },
+        "lastMessageText": { "type": "string", "maxLength": 1000 },
+        "lastSender": { "type": "string", "enum": ["customer", "agent"] },
+        "unreadByAdmin": { "type": "boolean" },
+        "unreadCount": { "type": "integer" },
+        "ackSent": { "type": "boolean" },
+        "customerTypingAt": { "type": "string", "format": "date-time" },
+        "agentTypingAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "customerName", "status", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual message inside a real-time support conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "sender": { "type": "string", "enum": ["customer", "agent"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["sent", "delivered", "seen"] },
+        "isAutoAck": { "type": "boolean" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "seenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "sender", "text", "createdAt"]
+    },
+    "Offer": {
+      "title": "Offer",
+      "description": "Promotional offer, coupon code, countdown schedule, and eligibility rules.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 280 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "badge": { "type": "string", "maxLength": 80 },
+        "discountType": { "type": "string", "enum": ["percentage", "fixed_amount", "custom", "bogo_adults"] },
+        "discountValue": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "active", "paused", "expired", "archived"] },
+        "priority": { "type": "integer" },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "discountType", "discountValue", "status", "priority"]
+    },
+    "SafariPackage": {
+      "title": "SafariPackage",
+      "description": "Managed desert safari tour package with rates, availability, and publication status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "adultPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "privateVehiclePrice": { "type": "number" },
+        "availability": { "type": "string", "enum": ["Daily", "Morning Only", "Seasonal", "Limited"] },
+        "featured": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "adultPrice", "availability", "isPublished", "sortOrder"]
+    },
+    "CustomerReview": {
+      "title": "CustomerReview",
+      "description": "Customer review subject to admin moderation and approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "source": { "type": "string", "enum": ["company", "google"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "isFeatured": { "type": "boolean" },
+        "rating": { "type": "integer" },
+        "reviewText": { "type": "string", "minLength": 15, "maxLength": 1200 },
+        "isVerifiedBooking": { "type": "boolean" },
+        "importedByAdmin": { "type": "boolean" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "customerName", "source", "status", "isFeatured", "rating", "reviewText", "createdAt"]
+    },
+    "GalleryItem": {
+      "title": "GalleryItem",
+      "description": "Managed gallery photograph stored in Firebase Storage or static assets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "src": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "alt": { "type": "string", "maxLength": 240 },
+        "caption": { "type": "string", "maxLength": 280 },
+        "category": { "type": "string", "enum": ["landscapes", "vehicles", "activities", "sunset", "camps", "food"] },
+        "sortOrder": { "type": "integer" },
+        "isPublished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "src", "alt", "category", "sortOrder", "isPublished"]
+    },
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Global storefront contact, announcement, hero, and child pricing configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "brandName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "whatsappNumber": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 160 },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementText": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "brandName"]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Real-time administrative alert triggered by bookings, inquiries, reviews, or coupons.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["booking", "support", "coupon", "review", "system"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "relatedId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "title", "message", "isRead", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Payment and revenue ledger entry linked to a safari booking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "bookingReference": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "amountAed": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["pay_on_pickup", "card", "bank_transfer", "cash"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "deposit_paid", "paid", "refunded"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bookingId", "bookingReference", "amountAed", "paymentMethod", "paymentStatus", "createdAt"]
+    },
+    "AdminActivityLog": {
+      "title": "AdminActivityLog",
+      "description": "Immutable audit log of administrative actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetCollection": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "action", "targetCollection", "summary", "createdAt"]
+    },
+    "ScratchSettings": {
+      "title": "ScratchSettings",
+      "description": "Scratch card popup and daily limit configuration.",
+      "type": "object",
+      "properties": {
+        "isEnabled": { "type": "boolean" },
+        "popupDelaySeconds": { "type": "integer" },
+        "expiryMinutes": { "type": "integer" },
+        "dailyScratchLimit": { "type": "integer" },
+        "soundEnabled": { "type": "boolean" }
+      },
+      "required": ["isEnabled", "popupDelaySeconds", "expiryMinutes", "dailyScratchLimit"]
+    },
+    "ScratchReward": {
+      "title": "ScratchReward",
+      "description": "Weighted reward tier for scratch card promotions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "badge": { "type": "string", "maxLength": 60 },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "discountAed": { "type": "number" },
+        "weight": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["id", "title", "couponCode", "discountAed", "weight", "isActive"]
+    },
+    "ScratchClaim": {
+      "title": "ScratchClaim",
+      "description": "Visitor scratch card reward claim with expiry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "visitorKey": { "type": "string", "maxLength": 128 },
+        "rewardId": { "type": "string", "maxLength": 128 },
+        "uniqueCode": { "type": "string", "maxLength": 40 },
+        "discountAed": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "redeemed", "expired"] },
+        "revealedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "visitorKey", "rewardId", "uniqueCode", "discountAed", "status"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin records."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Customer safari bookings."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "CRM customer summaries."
+    },
+    "/contact_inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ContactInquiry" },
+      "description": "Contact and support form inquiries."
+    },
+    "/support_conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/SupportConversation" },
+      "description": "Live customer support threads."
+    },
+    "/support_conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Messages within a support conversation."
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/Offer" },
+      "description": "Promotional offers and coupon rules."
+    },
+    "/offer_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/Offer" },
+      "description": "Offer redemption records."
+    },
+    "/promotion_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Promotion banner visibility and featured offer."
+    },
+    "/testimonials/{testimonialId}": {
+      "schema": { "$ref": "#/entities/CustomerReview" },
+      "description": "Curated carousel testimonials."
+    },
+    "/packages/{packageId}": {
+      "schema": { "$ref": "#/entities/SafariPackage" },
+      "description": "Safari packages and pricing overrides."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/CustomerReview" },
+      "description": "Customer reviews with moderation status."
+    },
+    "/gallery/{itemId}": {
+      "schema": { "$ref": "#/entities/GalleryItem" },
+      "description": "Managed desert gallery items."
+    },
+    "/site_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Website settings document."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AdminNotification" },
+      "description": "Admin alerts and notifications."
+    },
+    "/payment_records/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Payment and revenue ledger."
+    },
+    "/admin_activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Immutable admin audit log."
+    },
+    "/scratch_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ScratchSettings" },
+      "description": "Scratch card global configuration."
+    },
+    "/scratch_rewards/{rewardId}": {
+      "schema": { "$ref": "#/entities/ScratchReward" },
+      "description": "Scratch card reward tiers."
+    },
+    "/scratch_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/ScratchClaim" },
+      "description": "Visitor scratch claims."
+    },
+    "/scratch_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/ScratchClaim" },
+      "description": "Scratch coupon redemptions."
+    }
+  }
+}

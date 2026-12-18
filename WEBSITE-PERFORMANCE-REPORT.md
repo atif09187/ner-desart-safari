@@ -14,7 +14,7 @@ Build time: **1.41s** (`vite v8.3.8`, 1,758 modules transformed).
 | `dist/assets/index-*.css` | `49.94 kB` | `9.24 kB` | Single purged Tailwind CSS bundle |
 | `dist/assets/index-*.js` | `252.21 kB` | `56.35 kB` | Core app shell + Home route |
 | `dist/assets/vendor-react-*.js` | `444.02 kB` | `136.64 kB` | Shared React + Router runtime |
-| `dist/assets/vendor-supabase-*.js` | `217.54 kB` | `56.27 kB` | Supabase client vendor chunk |
+| `dist/assets/vendor-firebase-*.js` | — | — | Firebase client vendor chunk |
 | `dist/assets/vendor-icons-*.js` | `32.53 kB` | `12.01 kB` | Tree-shaken `lucide-react` icons |
 | `dist/assets/BookingPage-*.js` | `56.56 kB` | `9.61 kB` | Route-lazy (`React.lazy`) |
 | `dist/assets/PackageDetailPage-*.js` | `29.23 kB` | `5.77 kB` | Route-lazy (`React.lazy`) |
@@ -34,7 +34,7 @@ Build time: **1.41s** (`vite v8.3.8`, 1,758 modules transformed).
    - Three.js 3D hero enhancement loads asynchronously after idle callback, keeping critical path fast on mobile devices.
 3. **Caching & Compression Readiness**:
    - **Apache / Hostinger Shared Hosting (`public/.htaccess`)**: Long-lived `ExpiresByType` (1 year for `/assets/`, CSS, JS, WebP/AVIF/SVG/WOFF2), `no-cache` on `index.html`, and `mod_deflate` GZIP rules.
-   - **Node Express Server (`server.ts`)**: `30d immutable` cache on `/assets`, `no-cache, no-store, must-revalidate` on dynamic HTML SSR responses, and `30s` in-memory cache for public Supabase SEO metadata lookups.
+   - **Node Express Server (`server.ts`)**: `30d immutable` cache on `/assets`, `no-cache, no-store, must-revalidate` on dynamic HTML SSR responses, and `30s` in-memory cache for public SEO metadata lookups.
 
 ---
 
@@ -47,7 +47,7 @@ Build time: **1.41s** (`vite v8.3.8`, 1,758 modules transformed).
   - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
   - `app.disable('x-powered-by')` enabled in `server.ts`
 - **Server-Side Pricing Authority**:
-  - Client calculations cannot override totals persisted in `public.bookings`. All inserts flow exclusively through Postgres `SECURITY DEFINER` RPC `public.submit_booking_secure(...)` invoking `public.calculate_booking_quote(...)`.
+  - Client calculations cannot override totals persisted in Firestore or the Express booking store. Server-side validation runs through `functions/index.ts` (`validateAndCreateBooking`) and `src/server/offers-service.ts`.
   - Child ages `> childMaxAge` are automatically billed at full adult ticket price on the server (`calculate_booking_quote` & `pricing-engine.ts`) to prevent age tampering.
 - **No Secret Leakage**:
-  - Zero occurrences of `SUPABASE_SERVICE_ROLE_KEY`, private keys, or `dangerouslySetInnerHTML` in source files.
+  - Zero occurrences of private service account keys or `dangerouslySetInnerHTML` in source files.
