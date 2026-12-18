@@ -1,0 +1,93 @@
+import { SafariPackage } from '../config/package-data';
+import { ContactConfig } from '../config/contact-config';
+import { MediaAsset } from '../config/image-config';
+import { SpecialOffer } from '../config/website-config';
+
+export interface SiteSettings extends ContactConfig {
+  id: string;
+  logoUrl?: string;
+  announcementEnabled: boolean;
+  announcementText: string;
+  announcementLink: string;
+  heroEyebrow?: string;
+  heroHeadlineLine1?: string;
+  heroHeadlineLine2?: string;
+  heroSupporting?: string;
+  childMinAge: number;
+  childFreeMaxAge: number;
+  childMaxAge: number;
+  childDiscountPercentage: number;
+  googleReviewUrl: string;
+}
+
+export interface CustomerReview {
+  id: string;
+  customerName: string;
+  rating: number;
+  reviewText: string;
+  bookingReference?: string;
+  packageId?: string;
+  packageName?: string;
+  travelDate?: string;
+  travelerType?: string;
+  photoUrl?: string;
+  isVerifiedBooking: boolean;
+  isDemonstration?: boolean;
+  createdAt: string;
+}
+
+export interface ReviewStats {
+  totalCount: number;
+  averageRating: number;
+  counts: Record<1 | 2 | 3 | 4 | 5, number>;
+}
+
+export interface ManagedSafariPackage extends SafariPackage {
+  isPublished: boolean;
+  sortOrder: number;
+  ogImage?: string;
+}
+
+export interface ManagedGalleryAsset extends MediaAsset {
+  sortOrder: number;
+  isPublished: boolean;
+}
+
+export interface ManagedOffer extends SpecialOffer {
+  sortOrder: number;
+  isPublished: boolean;
+}
+
+export interface ManagedFaq {
+  id: string;
+  question: string;
+  answer: string;
+  category: string;
+  sortOrder: number;
+  isPublished: boolean;
+}
+
+export interface PageSeoOverride {
+  path: string;
+  title: string;
+  description: string;
+  ogImage?: string;
+}
+
+export interface SupportMessage {
+  id: string;
+  conversationId: string;
+  sender: 'customer' | 'agent';
+  text: string;
+  timestamp: string;
+}
+
+export interface SupportConversation {
+  id: string;
+  customerName: string;
+  customerEmail: string;
+  customerWhatsapp?: string;
+  topic?: string;
+  updatedAt: string;
+  messages: SupportMessage[];
+}

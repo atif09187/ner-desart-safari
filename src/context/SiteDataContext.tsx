@@ -1,0 +1,488 @@
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildDynamicWhatsAppUrl,
+  computeReviewStats,
+  DEFAULT_MANAGED_FAQS,
+  DEFAULT_MANAGED_GALLERY,
+  DEFAULT_MANAGED_PACKAGES,
+  DEFAULT_SITE_SETTINGS,
+  localSiteService,
+} from '../services/site-data';
+import {
+  CustomerReview,
+  ManagedFaq,
+  ManagedGalleryAsset,
+  ManagedOffer,
+  ManagedSafariPackage,
+  PageSeoOverride,
+  ReviewStats,
+  SiteSettings,
+} from '../types/site';
+import {
+  AdminTestimonial,
+  applyPackageOverrides,
+  buildOfferFromScratchData,
+  DynamicOffer,
+  PackageOverrideRecord,
+  PromotionSettings,
+  ScratchClaim,
+  ScratchPublicState,
+  ScratchSettings,
+  VisitorOfferTimerRecord,
+} from '../types/offers';
+import { getSupabaseBrowserClient, isSupabaseBrowserConfigured } from '../lib/supabase';
+import {
+  getOrCreateClientVisitorKey,
+  loadStoredScratchClaim,
+  loadStoredVisitorTimers,
+  saveStoredScratchClaim,
+  saveStoredVisitorTimers,
+} from '../lib/visitor-session';
+import { isOfferCurrentlyLiveInDubai } from '../utils/pricing-engine';
+import { loadUserSoundMuted, saveUserSoundMuted } from '../utils/sound-effects';
+
+interface SiteDataContextValue {
+  packages: ManagedSafariPackage[];
+  allPackages: ManagedSafariPackage[];
+  siteSettings: SiteSettings;
+  offers: ManagedOffer[];
+  dynamicOffers: DynamicOffer[];
+  promotionSettings: PromotionSettings;
+  testimonials: AdminTestimonial[];
+  visitorTimers: Record<string, VisitorOfferTimerRecord>;
+  visitorExpiries: Record<string, string>;
+  getOfferExpiryIso: (offer?: DynamicOffer | null) => string | null;
+  gallery: ManagedGalleryAsset[];
+  allGallery: ManagedGalleryAsset[];
+  faqs: ManagedFaq[];
+  seoOverrides: PageSeoOverride[];
+  reviews: CustomerReview[];
+  reviewStats: ReviewStats;
+  loading: boolean;
+  realtimeConnected: boolean;
+  buildWhatsAppUrl: (customMessage?: string) => string;
+  refreshSiteData: () => void;
+  refreshPublicOffers: () => Promise<void>;
+  trackOfferEvent: (
+    offerId: string,
+    eventType: 'impression' | 'click' | 'eligibility_check' | 'checkout_apply',
+    position?: string,
+    packageId?: string
+  ) => void;
+  scratchSettings: ScratchSettings;
+  scratchClaim: ScratchClaim | null;
+  scratchCanScratch: boolean;
+  scratchRemainingToday: number;
+  activeScratchOffer: DynamicOffer | null;
+  scratchModalOpen: boolean;
+  openScratchModal: () => void;
+  closeScratchModal: () => void;
+  revealScratchReward: () => Promise<ScratchClaim | null>;
+  refreshScratchState: () => Promise<void>;
+  soundMuted: boolean;
+  effectiveSoundEnabled: boolean;
+  toggleSoundMuted: () => void;
+}
+
+const SiteDataContext = createContext<SiteDataContextValue | null>(null);
+
+const DEFAULT_SCRATCH_SETTINGS: ScratchSettings = {
+  isEnabled: true,
+  popupDelaySeconds: 3,
+  expiryMinutes: 10,
+  dailyScratchLimit: 1,
+  soundEnabled: true,
+};
+
+function dynamicToManagedOffer(o: DynamicOffer, idx: number): ManagedOffer {
+  return {
+    ...o,
+    sortOrder: o.priority ?? idx + 1,
+    isPublished: o.status === 'active' || o.status === 'scheduled',
+  };
+}
+
+function buildExpiryMap(timers: Record<string, VisitorOfferTimerRecord>): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const [offerId, rec] of Object.entries(timers)) {
+    if (rec?.expiresAt) {
+      map[offerId] = rec.expiresAt;
+    }
+  }
+  return map;
+}
+
+export function SiteDataProvider({ children }: { children: ReactNode }) {
+  const [allPackages, setAllPackages] = useState<ManagedSafariPackage[]>(DEFAULT_MANAGED_PACKAGES);
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
+  const [dynamicOffers, setDynamicOffers] = useState<DynamicOffer[]>([]);
+  const [promotionSettings, setPromotionSettings] = useState<PromotionSettings>({
+    promoSectionEnabled: true,
+    featuredOfferId: null,
+  });
+  const [testimonials, setTestimonials] = useState<AdminTestimonial[]>([]);
+  const [visitorTimers, setVisitorTimers] = useState<Record<string, VisitorOfferTimerRecord>>(() =>
+    loadStoredVisitorTimers()
+  );
+  const visitorTimersRef = useRef<Record<string, VisitorOfferTimerRecord>>(visitorTimers);
+  visitorTimersRef.current = visitorTimers;
+
+  const [allGallery] = useState<ManagedGalleryAsset[]>(DEFAULT_MANAGED_GALLERY);
+  const [faqs] = useState<ManagedFaq[]>(DEFAULT_MANAGED_FAQS);
+  const [seoOverrides] = useState<PageSeoOverride[]>([]);
+  const [reviews, setReviews] = useState<CustomerReview[]>([]);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
+
+  const [scratchSettings, setScratchSettings] = useState<ScratchSettings>(DEFAULT_SCRATCH_SETTINGS);
+  const [scratchClaim, setScratchClaim] = useState<ScratchClaim | null>(() => loadStoredScratchClaim());
+  const [scratchCanScratch, setScratchCanScratch] = useState<boolean>(true);
+  const [scratchRemainingToday, setScratchRemainingToday] = useState<number>(1);
+  const [scratchModalOpen, setScratchModalOpen] = useState<boolean>(false);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => loadUserSoundMuted());
+
+  const refreshScratchState = useCallback(async () => {
+    try {
+      const visitorKey = getOrCreateClientVisitorKey();
+      const resp = await fetch(`/api/scratch/state?visitorKey=${encodeURIComponent(visitorKey)}`, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as ScratchPublicState;
+      if (data.settings) {
+        setScratchSettings(data.settings);
+      }
+      setScratchCanScratch(Boolean(data.canScratch));
+      setScratchRemainingToday(Math.max(0, Number(data.remainingScratchesToday) || 0));
+      setScratchClaim(data.activeClaim ?? null);
+      saveStoredScratchClaim(data.activeClaim ?? null);
+    } catch {
+      // Non-fatal; fallback to locally persisted claim if unexpired
+    }
+  }, []);
+
+  const refreshPublicOffers = useCallback(async () => {
+    try {
+      const visitorKey = getOrCreateClientVisitorKey();
+      const resp = await fetch(`/api/offers/public?visitorKey=${encodeURIComponent(visitorKey)}`, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        offers?: DynamicOffer[];
+        promotionSettings?: PromotionSettings;
+        testimonials?: AdminTestimonial[];
+        visitorTimers?: Record<string, VisitorOfferTimerRecord>;
+      };
+
+      let mergedTimers = visitorTimersRef.current;
+      if (data.visitorTimers && typeof data.visitorTimers === 'object') {
+        mergedTimers = saveStoredVisitorTimers(data.visitorTimers);
+        visitorTimersRef.current = mergedTimers;
+        setVisitorTimers(mergedTimers);
+      }
+
+      if (data.promotionSettings && typeof data.promotionSettings === 'object') {
+        setPromotionSettings({
+          promoSectionEnabled: data.promotionSettings.promoSectionEnabled !== false,
+          featuredOfferId: data.promotionSettings.featuredOfferId ?? null,
+          updatedAt: data.promotionSettings.updatedAt,
+        });
+      }
+
+      if (Array.isArray(data.testimonials)) {
+        setTestimonials(data.testimonials.filter((t) => t.isPublished !== false));
+      }
+
+      if (Array.isArray(data.offers)) {
+        const expMap = buildExpiryMap(mergedTimers);
+        const liveOnly = data.offers.filter((o) =>
+          isOfferCurrentlyLiveInDubai(o, Date.now(), expMap)
+        );
+        setDynamicOffers(liveOnly);
+      }
+    } catch {
+      // Non-fatal in case server is restarting
+    }
+  }, []);
+
+  const refreshSiteState = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/site/state', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        packageOverrides?: PackageOverrideRecord[];
+        siteSettings?: Partial<SiteSettings>;
+        promotionSettings?: PromotionSettings;
+      };
+      if (Array.isArray(data.packageOverrides)) {
+        setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, data.packageOverrides));
+      }
+      if (data.siteSettings && typeof data.siteSettings === 'object') {
+        setSiteSettings((prev) => ({
+          ...prev,
+          ...data.siteSettings,
+        }));
+      }
+      if (data.promotionSettings && typeof data.promotionSettings === 'object') {
+        setPromotionSettings({
+          promoSectionEnabled: data.promotionSettings.promoSectionEnabled !== false,
+          featuredOfferId: data.promotionSettings.featuredOfferId ?? null,
+          updatedAt: data.promotionSettings.updatedAt,
+        });
+      }
+    } catch {
+      // Non-fatal fallback to defaults
+    }
+  }, []);
+
+  const refreshSiteData = useCallback(() => {
+    setReviews(localSiteService.loadReviews());
+    setLoading(false);
+    void Promise.all([refreshSiteState(), refreshPublicOffers(), refreshScratchState()]);
+  }, [refreshPublicOffers, refreshScratchState, refreshSiteState]);
+
+  useEffect(() => {
+    refreshSiteData();
+  }, [refreshSiteData]);
+
+  // Real-time synchronization: Supabase Realtime when configured, else SSE fallback
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+
+    if (isSupabaseBrowserConfigured) {
+      const sb = getSupabaseBrowserClient();
+      if (sb) {
+        const channel = sb
+          .channel('public-dynamic-offers-sync')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'offers' }, () => {
+            void refreshPublicOffers();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'offer_eligibility_rules' }, () => {
+            void refreshPublicOffers();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'offer_coupons' }, () => {
+            void refreshPublicOffers();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'promotion_settings' }, () => {
+            void refreshPublicOffers();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'testimonials' }, () => {
+            void refreshPublicOffers();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'scratch_settings' }, () => {
+            void refreshScratchState();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'scratch_rewards' }, () => {
+            void refreshScratchState();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'safari_packages' }, () => {
+            void refreshSiteState();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, () => {
+            void refreshSiteState();
+          })
+          .subscribe((status) => {
+            setRealtimeConnected(status === 'SUBSCRIBED');
+          });
+
+        cleanup = () => {
+          setRealtimeConnected(false);
+          void sb.removeChannel(channel);
+        };
+      }
+    } else if (typeof window !== 'undefined' && 'EventSource' in window) {
+      const es = new EventSource('/api/offers/stream');
+      es.addEventListener('connected', () => {
+        setRealtimeConnected(true);
+      });
+      es.addEventListener('offers_updated', () => {
+        void Promise.all([refreshSiteState(), refreshPublicOffers(), refreshScratchState()]);
+      });
+      es.onerror = () => {
+        setRealtimeConnected(false);
+      };
+      cleanup = () => {
+        setRealtimeConnected(false);
+        es.close();
+      };
+    }
+
+    // Precision expiry prune every 1s
+    const expiryPruneTimer = window.setInterval(() => {
+      const expMap = buildExpiryMap(visitorTimersRef.current);
+      const nowMs = Date.now();
+      setDynamicOffers((prev) => {
+        if (prev.length === 0) return prev;
+        const filtered = prev.filter((o) => isOfferCurrentlyLiveInDubai(o, nowMs, expMap));
+        return filtered.length === prev.length ? prev : filtered;
+      });
+      setScratchClaim((prev) => {
+        if (!prev) return prev;
+        const expMs = Date.parse(prev.expiresAt);
+        if (Number.isNaN(expMs) || nowMs >= expMs) {
+          saveStoredScratchClaim(null);
+          return null;
+        }
+        return prev;
+      });
+    }, 1000);
+
+    return () => {
+      window.clearInterval(expiryPruneTimer);
+      cleanup?.();
+    };
+  }, [refreshPublicOffers, refreshScratchState, refreshSiteState]);
+
+  const visitorExpiries = useMemo(() => buildExpiryMap(visitorTimers), [visitorTimers]);
+
+  const getOfferExpiryIso = useCallback(
+    (offer?: DynamicOffer | null): string | null => {
+      if (!offer) return null;
+      if (offer.countdownMode === 'evergreen_visitor') {
+        const rec = visitorTimers[offer.id];
+        if (rec?.expiresAt) {
+          return rec.expiresAt;
+        }
+      }
+      return offer.endAt || offer.expiryDate || null;
+    },
+    [visitorTimers]
+  );
+
+  const trackOfferEvent = useCallback(
+    (
+      offerId: string,
+      eventType: 'impression' | 'click' | 'eligibility_check' | 'checkout_apply',
+      position?: string,
+      packageId?: string
+    ) => {
+      if (!offerId || offerId.startsWith('scratch:')) return;
+      void fetch('/api/offers/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ offerId, eventType, position, packageId }),
+      }).catch(() => undefined);
+    },
+    []
+  );
+
+  const openScratchModal = useCallback(() => setScratchModalOpen(true), []);
+  const closeScratchModal = useCallback(() => setScratchModalOpen(false), []);
+
+  const revealScratchReward = useCallback(async (): Promise<ScratchClaim | null> => {
+    const visitorKey = getOrCreateClientVisitorKey();
+    const resp = await fetch('/api/scratch/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ visitorKey }),
+    });
+    const data = (await resp.json()) as ScratchPublicState & { error?: string };
+    if (!resp.ok) {
+      throw new Error(data.error || 'Could not reveal your scratch coupon.');
+    }
+    if (data.settings) setScratchSettings(data.settings);
+    setScratchCanScratch(Boolean(data.canScratch));
+    setScratchRemainingToday(Math.max(0, Number(data.remainingScratchesToday) || 0));
+    setScratchClaim(data.activeClaim ?? null);
+    saveStoredScratchClaim(data.activeClaim ?? null);
+    return data.activeClaim ?? null;
+  }, []);
+
+  const toggleSoundMuted = useCallback(() => {
+    setSoundMuted((prev) => {
+      const next = !prev;
+      saveUserSoundMuted(next);
+      return next;
+    });
+  }, []);
+
+  const activeScratchOffer = useMemo<DynamicOffer | null>(() => {
+    if (!scratchClaim || scratchClaim.status !== 'active') return null;
+    const expMs = Date.parse(scratchClaim.expiresAt);
+    if (Number.isNaN(expMs) || Date.now() >= expMs) return null;
+    return buildOfferFromScratchData({
+      id: scratchClaim.rewardId,
+      title: scratchClaim.title,
+      badge: scratchClaim.badge,
+      couponCode: scratchClaim.uniqueCode,
+      discountAed: scratchClaim.discountAed,
+      eligiblePackageIds: scratchClaim.eligiblePackageIds,
+      expiresAt: scratchClaim.expiresAt,
+    });
+  }, [scratchClaim]);
+
+  const managedOffers = useMemo(() => {
+    return dynamicOffers.map((o, idx) => dynamicToManagedOffer(o, idx));
+  }, [dynamicOffers]);
+
+  const publishedPackages = allPackages.filter((p) => p.isPublished !== false);
+  const sortedAllGallery = [...allGallery].sort(
+    (a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100)
+  );
+  const publishedGallery = sortedAllGallery.filter((g) => g.isPublished !== false);
+  const reviewStats = useMemo(() => computeReviewStats(reviews), [reviews]);
+
+  const buildWhatsAppUrl = useCallback(
+    (customMessage?: string) => buildDynamicWhatsAppUrl(siteSettings, customMessage),
+    [siteSettings]
+  );
+
+  return (
+    <SiteDataContext.Provider
+      value={{
+        packages: publishedPackages.length > 0 ? publishedPackages : DEFAULT_MANAGED_PACKAGES,
+        allPackages,
+        siteSettings,
+        offers: managedOffers,
+        dynamicOffers,
+        promotionSettings,
+        testimonials,
+        visitorTimers,
+        visitorExpiries,
+        getOfferExpiryIso,
+        gallery: publishedGallery,
+        allGallery: sortedAllGallery,
+        faqs,
+        seoOverrides,
+        reviews,
+        reviewStats,
+        loading,
+        realtimeConnected,
+        buildWhatsAppUrl,
+        refreshSiteData,
+        refreshPublicOffers,
+        trackOfferEvent,
+        scratchSettings,
+        scratchClaim,
+        scratchCanScratch,
+        scratchRemainingToday,
+        activeScratchOffer,
+        scratchModalOpen,
+        openScratchModal,
+        closeScratchModal,
+        revealScratchReward,
+        refreshScratchState,
+        soundMuted,
+        effectiveSoundEnabled: scratchSettings.soundEnabled && !soundMuted,
+        toggleSoundMuted,
+      }}
+    >
+      {children}
+    </SiteDataContext.Provider>
+  );
+}
+
+export function useSiteData(): SiteDataContextValue {
+  const ctx = useContext(SiteDataContext);
+  if (!ctx) {
+    throw new Error('useSiteData must be used inside SiteDataProvider');
+  }
+  return ctx;
+}

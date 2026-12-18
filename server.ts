@@ -1,0 +1,256 @@
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createServer as createViteServer } from 'vite';
+import { getRouteSeoMeta, RouteSeoOptions } from './src/seo/route-seo.ts';
+import { CONTACT_CONFIG } from './src/config/contact-config.ts';
+import { SAFARI_PACKAGES } from './src/config/package-data.ts';
+import { registerOfferApiRoutes } from './src/server/offers-service.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function injectRouteSeo(
+  html: string,
+  pathname: string,
+  options?: RouteSeoOptions
+): { html: string; isNotFound: boolean } {
+  const seo = getRouteSeoMeta(pathname, options);
+  const siteUrl = options?.settings?.websiteUrl || CONTACT_CONFIG.websiteUrl;
+  const brandName = options?.settings?.brandName || CONTACT_CONFIG.brandName;
+  const canonicalUrl = `${siteUrl}${seo.path}`;
+  const ogImageUrl = seo.ogImage.startsWith('http') ? seo.ogImage : `${siteUrl}${seo.ogImage}`;
+  const jsonLdScripts = seo.jsonLd
+    .map(
+      (schema) =>
+        `<script type="application/ld+json" data-dynamic-seo="true">${JSON.stringify(schema).replace(/</g, '\\u003c')}</script>`
+    )
+    .join('\n    ');
+
+  let updated = html;
+  updated = updated.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(seo.title)}</title>`);
+  updated = updated.replace(
+    /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="description" content="${escapeHtmlAttr(seo.description)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="robots" content="${escapeHtmlAttr(seo.robots)}" />`
+  );
+  updated = updated.replace(
+    /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
+    `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+property="og:site_name"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:site_name" content="${escapeHtmlAttr(brandName)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:title" content="${escapeHtmlAttr(seo.title)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:description" content="${escapeHtmlAttr(seo.description)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(seo.title)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(seo.description)}" />`
+  );
+  updated = updated.replace(
+    /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />`
+  );
+  updated = updated.replace('<!--SEO_JSON_LD-->', jsonLdScripts);
+
+  return { html: updated, isNotFound: Boolean(seo.isNotFound) };
+}
+
+function getLegacyRedirectTarget(pathname: string): string | null {
+  if (pathname === '/index.html') return '/';
+  if (pathname === '/2-seater-dune-buggy') return '/dune-buggy';
+  if (pathname === '/private-safari' || pathname === '/pages/private-safari.html') {
+    return '/packages?category=private';
+  }
+  if (pathname.startsWith('/pages/') && pathname.endsWith('.html')) {
+    return pathname.replace(/^\/pages/, '').replace(/\.html$/, '') || '/';
+  }
+  return null;
+}
+
+async function startServer() {
+  const app = express();
+  const isProd = process.env.NODE_ENV === 'production';
+
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '6mb' }));
+  app.use(
+    '/uploads',
+    express.static(path.resolve(__dirname, 'public/uploads'), {
+      maxAge: '7d',
+    })
+  );
+  registerOfferApiRoutes(app);
+
+  app.get('/robots.txt', (_req, res) => {
+    const robotsPath = path.resolve(__dirname, 'public/robots.txt');
+    if (fs.existsSync(robotsPath)) {
+      res.type('text/plain').sendFile(robotsPath);
+    } else {
+      res.type('text/plain').send(`User-agent: *\nAllow: /\n\nSitemap: ${CONTACT_CONFIG.websiteUrl}/sitemap.xml\n`);
+    }
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    const siteUrl = CONTACT_CONFIG.websiteUrl;
+
+    const staticEntries = [
+      { path: '/', priority: '1.0' },
+      { path: '/packages', priority: '0.95' },
+      ...SAFARI_PACKAGES.map((p) => ({
+        path: p.routePath,
+        priority: p.category === 'safari' ? '0.9' : '0.85',
+      })),
+      { path: '/about', priority: '0.8' },
+      { path: '/gallery', priority: '0.8' },
+      { path: '/reviews', priority: '0.75' },
+      { path: '/faq', priority: '0.8' },
+      { path: '/contact', priority: '0.8' },
+      { path: '/support', priority: '0.75' },
+      { path: '/booking', priority: '0.9' },
+      { path: '/privacy-policy', priority: '0.4' },
+      { path: '/terms', priority: '0.4' },
+      { path: '/cancellation-policy', priority: '0.4' },
+    ];
+
+    const seen = new Set<string>();
+    const urlNodes = staticEntries
+      .filter((entry) => {
+        if (seen.has(entry.path)) return false;
+        seen.add(entry.path);
+        return true;
+      })
+      .map(
+        (entry) =>
+          `  <url><loc>${escapeHtmlAttr(`${siteUrl}${entry.path}`)}</loc><priority>${entry.priority}</priority></url>`
+      )
+      .join('\n');
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>\n`;
+    res.type('application/xml').send(xml);
+  });
+
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'custom',
+    });
+
+    app.use(vite.middlewares);
+
+    app.use('*', async (req, res, next) => {
+      const url = req.originalUrl.split('?')[0];
+      const redirectTarget = getLegacyRedirectTarget(url);
+      if (redirectTarget) {
+        return res.redirect(301, redirectTarget);
+      }
+      if (
+        /\.(js|mjs|ts|tsx|css|svg|png|jpg|jpeg|webp|avif|woff2?|ico|xml|txt|json|map)$/i.test(
+          url
+        ) ||
+        url.startsWith('/@') ||
+        url.startsWith('/node_modules/')
+      ) {
+        return next();
+      }
+      try {
+        const templatePath = path.resolve(__dirname, 'index.html');
+        let template = fs.readFileSync(templatePath, 'utf-8');
+        template = await vite.transformIndexHtml(url, template);
+        const { html: finalHtml, isNotFound } = injectRouteSeo(template, url);
+        if (isNotFound || url.startsWith('/admin')) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
+        res
+          .status(isNotFound ? 404 : 200)
+          .set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate' })
+          .end(finalHtml);
+      } catch (e) {
+        vite.ssrFixStacktrace(e as Error);
+        next(e);
+      }
+    });
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '30d',
+        immutable: true,
+      })
+    );
+    app.use(
+      '/src/assets',
+      express.static(path.join(distDir, 'src/assets'), {
+        maxAge: '7d',
+      })
+    );
+    app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+    const cachedProdIndexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf-8');
+
+    app.use('*', (req, res) => {
+      const url = req.originalUrl.split('?')[0];
+      const redirectTarget = getLegacyRedirectTarget(url);
+      if (redirectTarget) {
+        return res.redirect(301, redirectTarget);
+      }
+      const { html: finalHtml, isNotFound } = injectRouteSeo(cachedProdIndexHtml, url);
+      if (isNotFound || url.startsWith('/admin')) {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      }
+      res
+        .status(isNotFound ? 404 : 200)
+        .set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate' })
+        .end(finalHtml);
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`${CONTACT_CONFIG.brandName} server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer();

@@ -1,0 +1,6 @@
+{
+  "name": "Dubai Desert Safari Tours",
+  "description": "Immersive 3D desert safari tours in Dubai featuring evening dune bashing, morning adventures, overnight Bedouin camps, quad biking, and seamless online booking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
