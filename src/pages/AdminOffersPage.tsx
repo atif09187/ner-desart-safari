@@ -58,6 +58,8 @@ import {
   upsertPackageInFirestore,
   verifyCurrentUserAdmin,
 } from '../services/firebase-service';
+import { isSupabaseClientConfigured } from '../lib/supabase';
+import { signInAdminWithSupabase, signOutSupabaseAdmin } from '../services/supabase-service';
 import {
   AdminActivityLog,
   AdminAnalyticsDashboard,
@@ -748,7 +750,9 @@ export function AdminOffersPage() {
 
       let identity;
       try {
-        identity = await signInAdminWithFirebase(normalizedEmail, authPassword);
+        identity = isSupabaseClientConfigured()
+          ? await signInAdminWithSupabase(normalizedEmail, authPassword)
+          : await signInAdminWithFirebase(normalizedEmail, authPassword);
       } catch (err) {
         const diagStage =
           err && typeof err === 'object' && 'stage' in err ? String((err as { stage?: unknown }).stage || '') : '';
@@ -782,7 +786,11 @@ export function AdminOffersPage() {
         cache: 'no-store',
       });
       if (!sessionResp.ok) {
-        await signOutFirebaseAdmin().catch(() => {});
+        if (isSupabaseClientConfigured()) {
+          await signOutSupabaseAdmin().catch(() => {});
+        } else {
+          await signOutFirebaseAdmin().catch(() => {});
+        }
         const sessionData = (await sessionResp.json().catch(() => ({}))) as { error?: string };
         throw new Error(sessionData.error || 'Invalid email address or password.');
       }
@@ -814,6 +822,9 @@ export function AdminOffersPage() {
         method: 'POST',
         headers: { Authorization: `Bearer ${tokenToRevoke}` },
       }).catch(() => {});
+    }
+    if (isSupabaseClientConfigured()) {
+      await signOutSupabaseAdmin().catch(() => {});
     }
     if (isFirebaseConfigured && auth.currentUser) {
       await signOutFirebaseAdmin().catch(() => {});
@@ -2058,7 +2069,7 @@ export function AdminOffersPage() {
                 onUpdateBooking={handleUpdateAdminBooking}
               />
             ) : activeTab === 'customers' ? (
-              <AdminCustomersCrmPanel customers={customersList} />
+              <AdminCustomersCrmPanel customers={customersList} bookings={bookingsList} />
             ) : activeTab === 'packages' ? (
               <AdminPackagesCatalogPanel
                 packages={adminPackages.length > 0 ? adminPackages : packages}

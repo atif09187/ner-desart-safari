@@ -7,6 +7,8 @@ import { CONTACT_CONFIG } from '../config/contact-config.ts';
 import { SAFARI_PACKAGES, SHARED_ADD_ONS, SafariPackage, calculatePackagePricing } from '../config/package-data.ts';
 import { GALLERY_LIST } from '../config/image-config.ts';
 import { CONFIGURED_OFFERS } from '../config/website-config.ts';
+import type { Firestore } from 'firebase-admin/firestore';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   getFirebaseAdminFirestore,
   getFirebaseProjectId,
@@ -14,6 +16,24 @@ import {
   verifyFirebaseAdminToken,
   verifyFirebaseAdminTokenDetailed,
 } from './firebase-admin.ts';
+import {
+  commitFirestoreBatchOps,
+  computeStoreFirestoreDiff,
+  FirestorePersistenceError,
+  hydrateStoreFromFirestore,
+  type FirestoreSyncStoreState,
+} from './firestore-store.ts';
+import {
+  getSupabaseAdminClient,
+  hasSupabaseServerCredentials,
+  verifySupabaseAdminToken,
+} from './supabase-admin.ts';
+import {
+  commitSupabaseOps,
+  computeStoreSupabaseDiff,
+  hydrateStoreFromSupabase,
+  SupabasePersistenceError,
+} from './supabase-store.ts';
 import { durationToMs, getDubaiDateIso, parseDubaiTimestampMs } from '../lib/dubai-time.ts';
 import {
   calculateBookingPrice,
@@ -126,7 +146,7 @@ interface AuthenticatedAdmin {
   id: string;
   email: string;
   role: 'super_admin' | 'offer_admin' | 'analyst';
-  authMode: 'firebase' | 'local';
+  authMode: 'supabase' | 'firebase' | 'local';
 }
 
 declare global {
@@ -175,19 +195,23 @@ function getSessionSecret(): string {
 }
 
 
-// Mutex queue for atomic local file mutations
+// Unified persistence engine state: Supabase primary when configured, Firebase Firestore fallback/backup until migration verified.
+let storageMode: 'supabase' | 'firestore' | 'local_fallback' = 'local_fallback';
+let supabaseAdminInstance: SupabaseClient | null = null;
+let firestoreDbInstance: Firestore | null = null;
+let committedStore: LocalOffersStore | null = null;
+let pendingStore: LocalOffersStore | null = null;
+let inStoreLock = false;
+let pendingBroadcast = false;
+let lastHydratedAt: string | null = null;
+
+// Mutex queue for atomic store mutations (Supabase upsert/delete, Firestore WriteBatch, or local JSON file)
 let storeQueue: Promise<unknown> = Promise.resolve();
 
-function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = storeQueue.then(fn, fn);
-  storeQueue = next.catch(() => undefined);
-  return next;
-}
-
-// SSE subscribers for instant public website updates in local mode
+// SSE subscribers for instant public website updates
 const sseClients = new Set<Response>();
 
-function broadcastOffersUpdated() {
+function emitOffersUpdatedEvent() {
   const payload = `event: offers_updated\ndata: ${JSON.stringify({ updatedAt: new Date().toISOString() })}\n\n`;
   for (const res of sseClients) {
     try {
@@ -196,6 +220,94 @@ function broadcastOffersUpdated() {
       sseClients.delete(res);
     }
   }
+}
+
+function broadcastOffersUpdated() {
+  if (inStoreLock && (storageMode === 'supabase' || storageMode === 'firestore')) {
+    pendingBroadcast = true;
+    return;
+  }
+  emitOffersUpdatedEvent();
+}
+
+function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = async (): Promise<T> => {
+    inStoreLock = true;
+    const isRemote = storageMode === 'supabase' || storageMode === 'firestore';
+    const prevSnapshot =
+      isRemote && committedStore
+        ? (structuredClone(committedStore) as LocalOffersStore)
+        : null;
+    pendingStore = null;
+    pendingBroadcast = false;
+    try {
+      const result = await fn();
+      if (storageMode === 'supabase' && supabaseAdminInstance && pendingStore) {
+        const ops = computeStoreSupabaseDiff(
+          prevSnapshot as unknown as FirestoreSyncStoreState,
+          pendingStore as unknown as FirestoreSyncStoreState,
+          aggregateCustomersFromBookings
+        );
+        try {
+          await commitSupabaseOps(supabaseAdminInstance, ops);
+        } catch (err) {
+          committedStore = prevSnapshot;
+          pendingStore = null;
+          pendingBroadcast = false;
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code || '')
+              : 'commit_failed';
+          console.error(
+            `[SupabasePersistError] code=${code} tables=${ops.length} (state rolled back; client notified)`
+          );
+          throw new SupabasePersistenceError();
+        }
+        committedStore = pendingStore;
+        pendingStore = null;
+      } else if (storageMode === 'firestore' && firestoreDbInstance && pendingStore) {
+        const ops = computeStoreFirestoreDiff(
+          prevSnapshot as unknown as FirestoreSyncStoreState,
+          pendingStore as unknown as FirestoreSyncStoreState,
+          aggregateCustomersFromBookings
+        );
+        try {
+          await commitFirestoreBatchOps(firestoreDbInstance, ops);
+        } catch (err) {
+          committedStore = prevSnapshot;
+          pendingStore = null;
+          pendingBroadcast = false;
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code || '')
+              : 'commit_failed';
+          console.error(
+            `[FirestorePersistError] code=${code} ops=${ops.length} (state rolled back; client notified)`
+          );
+          throw new FirestorePersistenceError();
+        }
+        committedStore = pendingStore;
+        pendingStore = null;
+      }
+      if (pendingBroadcast) {
+        pendingBroadcast = false;
+        emitOffersUpdatedEvent();
+      }
+      return result;
+    } catch (err) {
+      if (isRemote && prevSnapshot) {
+        committedStore = prevSnapshot;
+      }
+      pendingStore = null;
+      pendingBroadcast = false;
+      throw err;
+    } finally {
+      inStoreLock = false;
+    }
+  };
+  const next = storeQueue.then(run, run);
+  storeQueue = next.catch(() => undefined);
+  return next;
 }
 
 function mapLegacyOfferToDynamic(o: (typeof CONFIGURED_OFFERS)[number], index: number): DynamicOffer {
@@ -355,42 +467,47 @@ function defaultScratchRewards(): ScratchReward[] {
   ];
 }
 
-function readLocalStore(): LocalOffersStore {
+function buildDefaultStore(): LocalOffersStore {
+  return {
+    offers: CONFIGURED_OFFERS.map((o, idx) => mapLegacyOfferToDynamic(o, idx)),
+    redemptions: [],
+    analyticsEvents: [],
+    promotionSettings: defaultPromotionSettings(),
+    visitorTimers: [],
+    testimonials: [],
+    reviews: [],
+    scratchSettings: defaultScratchSettings(),
+    scratchRewards: defaultScratchRewards(),
+    scratchClaims: [],
+    scratchRedemptions: [],
+    bookings: [],
+    supportInquiries: [],
+    packageOverrides: [],
+    siteSettings: {},
+    notifications: [],
+    paymentRecords: [],
+    galleryItems: GALLERY_LIST.map((item, idx) => ({
+      ...item,
+      sortOrder: (idx + 1) * 10,
+      isPublished: true,
+    })),
+    activityLogs: [],
+    supportConversations: [],
+    adminCredential: null,
+  };
+}
+
+function readLocalFallbackFile(): LocalOffersStore {
   if (!fs.existsSync(STORE_FILE)) {
     fs.mkdirSync(path.dirname(STORE_FILE), { recursive: true });
-    const initial: LocalOffersStore = {
-      offers: CONFIGURED_OFFERS.map((o, idx) => mapLegacyOfferToDynamic(o, idx)),
-      redemptions: [],
-      analyticsEvents: [],
-      promotionSettings: defaultPromotionSettings(),
-      visitorTimers: [],
-      testimonials: [],
-      reviews: [],
-      scratchSettings: defaultScratchSettings(),
-      scratchRewards: defaultScratchRewards(),
-      scratchClaims: [],
-      scratchRedemptions: [],
-      bookings: [],
-      supportInquiries: [],
-      packageOverrides: [],
-      siteSettings: {},
-      notifications: [],
-      paymentRecords: [],
-      galleryItems: GALLERY_LIST.map((item, idx) => ({
-        ...item,
-        sortOrder: (idx + 1) * 10,
-        isPublished: true,
-      })),
-      activityLogs: [],
-      supportConversations: [],
-      adminCredential: null,
-    };
+    const initial = buildDefaultStore();
     fs.writeFileSync(STORE_FILE, JSON.stringify(initial, null, 2), 'utf-8');
     return initial;
   }
   try {
     const raw = fs.readFileSync(STORE_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<LocalOffersStore>;
+    const defaults = buildDefaultStore();
     return {
       offers: Array.isArray(parsed.offers) ? parsed.offers : [],
       redemptions: Array.isArray(parsed.redemptions) ? parsed.redemptions : [],
@@ -402,7 +519,7 @@ function readLocalStore(): LocalOffersStore {
               featuredOfferId: parsed.promotionSettings.featuredOfferId ?? null,
               updatedAt: parsed.promotionSettings.updatedAt,
             }
-          : defaultPromotionSettings(),
+          : defaults.promotionSettings,
       visitorTimers: Array.isArray(parsed.visitorTimers) ? parsed.visitorTimers : [],
       testimonials: Array.isArray(parsed.testimonials) ? parsed.testimonials : [],
       reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
@@ -416,11 +533,11 @@ function readLocalStore(): LocalOffersStore {
               soundEnabled: parsed.scratchSettings.soundEnabled !== false,
               updatedAt: parsed.scratchSettings.updatedAt,
             }
-          : defaultScratchSettings(),
+          : defaults.scratchSettings,
       scratchRewards:
         Array.isArray(parsed.scratchRewards) && parsed.scratchRewards.length > 0
           ? parsed.scratchRewards
-          : defaultScratchRewards(),
+          : defaults.scratchRewards,
       scratchClaims: Array.isArray(parsed.scratchClaims) ? parsed.scratchClaims : [],
       scratchRedemptions: Array.isArray(parsed.scratchRedemptions) ? parsed.scratchRedemptions : [],
       bookings: Array.isArray(parsed.bookings) ? parsed.bookings : [],
@@ -433,47 +550,112 @@ function readLocalStore(): LocalOffersStore {
       galleryItems:
         Array.isArray(parsed.galleryItems) && parsed.galleryItems.length > 0
           ? parsed.galleryItems
-          : GALLERY_LIST.map((item, idx) => ({
-              ...item,
-              sortOrder: (idx + 1) * 10,
-              isPublished: true,
-            })),
+          : defaults.galleryItems,
       activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
       supportConversations: Array.isArray(parsed.supportConversations) ? parsed.supportConversations : [],
       adminCredential: parsed.adminCredential ?? null,
     };
   } catch {
-    return {
-      offers: CONFIGURED_OFFERS.map((o, idx) => mapLegacyOfferToDynamic(o, idx)),
-      redemptions: [],
-      analyticsEvents: [],
-      promotionSettings: defaultPromotionSettings(),
-      visitorTimers: [],
-      testimonials: [],
-      reviews: [],
-      scratchSettings: defaultScratchSettings(),
-      scratchRewards: defaultScratchRewards(),
-      scratchClaims: [],
-      scratchRedemptions: [],
-      bookings: [],
-      supportInquiries: [],
-      packageOverrides: [],
-      siteSettings: {},
-      notifications: [],
-      paymentRecords: [],
-      galleryItems: GALLERY_LIST.map((item, idx) => ({
-        ...item,
-        sortOrder: (idx + 1) * 10,
-        isPublished: true,
-      })),
-      activityLogs: [],
-      supportConversations: [],
-      adminCredential: null,
-    };
+    return buildDefaultStore();
   }
 }
 
+export async function initializePersistenceStore(): Promise<{
+  storageMode: 'supabase' | 'firestore' | 'local_fallback';
+  lastHydratedAt: string | null;
+}> {
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const defaults = buildDefaultStore();
+    try {
+      const hydrated = await hydrateStoreFromSupabase(
+        sb,
+        defaults as unknown as FirestoreSyncStoreState
+      );
+      supabaseAdminInstance = sb;
+      firestoreDbInstance = null;
+      storageMode = 'supabase';
+      committedStore = {
+        ...(hydrated as unknown as LocalOffersStore),
+        adminCredential: null,
+      };
+      pendingStore = null;
+      lastHydratedAt = new Date().toISOString();
+      console.log(
+        `[Persistence] Supabase PostgreSQL is active as primary database (offers=${committedStore.offers.length}, bookings=${committedStore.bookings.length}, reviews=${committedStore.reviews.length}, inquiries=${committedStore.supportInquiries.length}, chats=${committedStore.supportConversations.length}).`
+      );
+      return { storageMode, lastHydratedAt };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : 'hydrate_failed';
+      console.error(
+        `[Persistence] Failed to initialize Supabase primary store (code=${code}). Refusing silent local fallback.`
+      );
+      throw err;
+    }
+  }
+
+  const fsDb = getFirebaseAdminFirestore();
+  if (fsDb) {
+    const defaults = buildDefaultStore();
+    try {
+      const hydrated = await hydrateStoreFromFirestore(
+        fsDb,
+        defaults as unknown as FirestoreSyncStoreState
+      );
+      supabaseAdminInstance = null;
+      firestoreDbInstance = fsDb;
+      storageMode = 'firestore';
+      committedStore = {
+        ...(hydrated as unknown as LocalOffersStore),
+        adminCredential: null,
+      };
+      pendingStore = null;
+      lastHydratedAt = new Date().toISOString();
+      console.log(
+        `[Persistence] Cloud Firestore is active as primary database (offers=${committedStore.offers.length}, bookings=${committedStore.bookings.length}, reviews=${committedStore.reviews.length}, inquiries=${committedStore.supportInquiries.length}, chats=${committedStore.supportConversations.length}).`
+      );
+      return { storageMode, lastHydratedAt };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : 'hydrate_failed';
+      console.error(
+        `[Persistence] Failed to initialize Cloud Firestore primary store (code=${code}). Refusing silent local fallback.`
+      );
+      throw err;
+    }
+  }
+
+  supabaseAdminInstance = null;
+  firestoreDbInstance = null;
+  storageMode = 'local_fallback';
+  committedStore = null;
+  pendingStore = null;
+  lastHydratedAt = null;
+  console.warn(
+    '[Persistence] Running in local JSON fallback mode (no Supabase or Firebase Admin credentials configured).'
+  );
+  readLocalFallbackFile();
+  return { storageMode, lastHydratedAt };
+}
+
+function readLocalStore(): LocalOffersStore {
+  if ((storageMode === 'supabase' || storageMode === 'firestore') && committedStore) {
+    const source = inStoreLock && pendingStore ? pendingStore : committedStore;
+    return structuredClone(source) as LocalOffersStore;
+  }
+  return readLocalFallbackFile();
+}
+
 function writeLocalStore(store: LocalOffersStore) {
+  if (storageMode === 'supabase' || storageMode === 'firestore') {
+    pendingStore = structuredClone(store) as LocalOffersStore;
+    return;
+  }
   fs.mkdirSync(path.dirname(STORE_FILE), { recursive: true });
   const tmpFile = `${STORE_FILE}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf-8');
@@ -2462,6 +2644,17 @@ export function clearAdminAuthRateLimit(clientIp: string, email?: string): void 
   }
 }
 
+export function resolveErrorHttpStatus(err: unknown, fallback: number): number {
+  if (err instanceof SupabasePersistenceError || err instanceof FirestorePersistenceError) {
+    return err.statusCode;
+  }
+  const code = (err as { statusCode?: unknown } | null)?.statusCode;
+  if (typeof code === 'number' && code >= 400 && code <= 599) {
+    return code;
+  }
+  return fallback;
+}
+
 export function sanitizeServerErrorMessage(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : String(err || '');
   const trimmed = raw.trim();
@@ -2469,7 +2662,7 @@ export function sanitizeServerErrorMessage(err: unknown, fallback: string): stri
     return fallback;
   }
   const sensitivePattern =
-    /(firebase|firestore|permission[-_\s]?denied|unauthenticated|credential|service[_\s]?account|projectid|dubai-desert-safari|auth\/|enoent|eacces|econn|stack|syntaxerror|typeerror|referenceerror|sqlite|postgres|admin_passcode|token|secret|node_modules|\/app\/)/i;
+    /(supabase|firebase|firestore|permission[-_\s]?denied|unauthenticated|credential|service[_\s]?(account|role)|projectid|dubai-desert-safari|auth\/|enoent|eacces|econn|stack|syntaxerror|typeerror|referenceerror|sqlite|postgres|admin_passcode|token|secret|node_modules|\/app\/)/i;
   if (sensitivePattern.test(trimmed)) {
     return fallback;
   }
@@ -2479,7 +2672,7 @@ export function sanitizeServerErrorMessage(err: unknown, fallback: string): stri
 export function getAdminAuthStatus() {
   return {
     available: true,
-    mode: 'firebase' as const,
+    mode: hasSupabaseServerCredentials() ? ('supabase' as const) : ('firebase' as const),
     needsFirstRunSetup: false,
   };
 }
@@ -2519,7 +2712,20 @@ export async function authenticateAdminRequest(
   const token = match[1].trim();
   if (!token || isAdminBearerTokenRevoked(token)) return null;
 
-  // 1. Primary: Verify Firebase ID token & custom claims
+  // 1. Primary (when configured): Verify Supabase Auth JWT + active admin_users row
+  if (hasSupabaseServerCredentials()) {
+    const sbAdmin = await verifySupabaseAdminToken(token);
+    if (sbAdmin) {
+      return {
+        id: sbAdmin.uid,
+        email: sbAdmin.email,
+        role: sbAdmin.role,
+        authMode: 'supabase',
+      };
+    }
+  }
+
+  // 2. Transitional/Backup: Verify Firebase ID token & custom claims
   const fbAdmin = await verifyFirebaseAdminToken(token);
   if (fbAdmin) {
     return {
@@ -2576,7 +2782,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         realtimeSource: 'sse',
       });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2589,7 +2795,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const timers = await getOrCreateVisitorOfferTimers(visitorKey, offerIds);
       res.json({ visitorKey, timers });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2620,7 +2826,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await validateOfferSelection({ ...(req.body || {}), visitorKey });
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2646,7 +2852,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       });
       res.status(201).json(result);
     } catch (err) {
-      res.status(409).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 409)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2804,6 +3010,26 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       return res.status(401).json({ error: 'Invalid email address or password.' });
     }
 
+    if (hasSupabaseServerCredentials()) {
+      const sbAdmin = await verifySupabaseAdminToken(token);
+      if (sbAdmin) {
+        clearAdminAuthRateLimit(clientIp, sbAdmin.email || emailHint);
+        logAdminAuthDiagnostic({
+          source: 'server',
+          stage: 'session_verified_supabase',
+          email: sbAdmin.email || emailHint,
+          uid: sbAdmin.uid,
+          role: sbAdmin.role,
+          emailVerified: true,
+        });
+        return res.json({
+          authenticated: true,
+          email: sbAdmin.email,
+          role: sbAdmin.role,
+        });
+      }
+    }
+
     const detailed = await verifyFirebaseAdminTokenDetailed(token);
     if (detailed.admin) {
       clearAdminAuthRateLimit(clientIp, detailed.admin.email || emailHint);
@@ -2959,7 +3185,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await upsertOfferRecord(req.body || {}, undefined, admin?.id);
       res.status(201).json({ offer });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2968,7 +3194,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await upsertOfferRecord(req.body || {}, req.params.id);
       res.json({ offer });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2977,7 +3203,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await updateOfferStatusRecord(req.params.id, req.body?.status);
       res.json({ offer });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2986,7 +3212,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const offer = await duplicateOfferRecord(req.params.id);
       res.status(201).json({ offer });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -2995,7 +3221,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteOfferRecord(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3004,7 +3230,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const dashboard = await getAdminAnalyticsDashboard();
       res.json(dashboard);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3014,7 +3240,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await getPromotionSettings();
       res.json({ settings });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3024,7 +3250,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await updatePromotionSettings(req.body || {}, admin?.id);
       res.json({ settings });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3034,7 +3260,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const testimonials = await getAdminAllTestimonials();
       res.json({ testimonials });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3044,7 +3270,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const testimonial = await upsertTestimonialRecord(req.body || {}, undefined, admin?.id);
       res.status(201).json({ testimonial });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3053,7 +3279,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const testimonial = await upsertTestimonialRecord(req.body || {}, req.params.id);
       res.json({ testimonial });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3065,7 +3291,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       );
       res.json({ testimonial });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3074,7 +3300,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteTestimonialRecord(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3088,7 +3314,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const state = await getScratchPublicState(visitorKey);
       res.json(state);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3098,7 +3324,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const state = await revealScratchReward(visitorKey);
       res.status(201).json(state);
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3108,7 +3334,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await validateOfferSelection({ ...(req.body || {}), visitorKey });
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3134,7 +3360,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       });
       res.status(201).json(result);
     } catch (err) {
-      res.status(409).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 409)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3143,7 +3369,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getScratchAdminOverview();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3153,7 +3379,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await updateScratchSettings(req.body || {}, admin?.id);
       res.json({ settings });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3163,7 +3389,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const reward = await upsertScratchReward(req.body || {}, undefined, admin?.id);
       res.status(201).json({ reward });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3172,7 +3398,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const reward = await upsertScratchReward(req.body || {}, req.params.id);
       res.json({ reward });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3181,7 +3407,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteScratchReward(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3195,7 +3421,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await createServerBooking({ ...(req.body || {}), visitorKey });
       res.status(201).json(result);
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3215,7 +3441,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const data = await getPublicApprovedReviews();
       res.json(data);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3235,7 +3461,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getAdminBookingsAndCustomers();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3244,7 +3470,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const booking = await updateAdminBooking(req.params.id, req.body || {});
       res.json({ booking });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3253,7 +3479,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getAdminSupportInquiries();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3262,7 +3488,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const inquiry = await updateAdminSupportInquiry(req.params.id, req.body || {});
       res.json({ inquiry });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3271,7 +3497,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const overview = await getAdminCustomerReviews();
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3300,7 +3526,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await deleteAdminCustomerReview(req.params.id);
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3322,7 +3548,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         realtimeSource: 'sse',
       });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3334,7 +3560,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       ]);
       res.json({ packages, overrides });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3343,7 +3569,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await upsertPackageOverrideRecord(req.params.id, req.body || {});
       res.json(result);
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3352,7 +3578,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await getWebsiteSettings();
       res.json({ settings });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3362,7 +3588,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const settings = await updateWebsiteSettings(req.body || {}, admin?.id);
       res.json({ settings });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3371,7 +3597,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const result = await getAdminNotifications();
       res.json(result);
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3380,7 +3606,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       await markAllNotificationsRead();
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3392,7 +3618,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       );
       res.json({ notification });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3405,13 +3631,20 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/firebase/status', requireCoreAdminRead, async (_req, res) => {
-    const fsDb = getFirebaseAdminFirestore();
+  const handleDatabaseStatus = async (_req: Request, res: Response) => {
+    const activeSupabase = storageMode === 'supabase' && Boolean(supabaseAdminInstance);
+    const activeFirestore = storageMode === 'firestore' && Boolean(firestoreDbInstance);
     res.json({
-      cloudSyncConfigured: Boolean(fsDb),
+      storageMode,
+      supabaseConnected: activeSupabase,
+      firestoreConnected: activeFirestore,
+      cloudSyncConfigured: activeSupabase || activeFirestore,
       sessionVerificationEnabled: true,
+      lastHydratedAt,
     });
-  });
+  };
+  app.get('/api/admin/database/status', requireCoreAdminRead, handleDatabaseStatus);
+  app.get('/api/admin/firebase/status', requireCoreAdminRead, handleDatabaseStatus);
 
   app.get('/api/gallery', (_req, res) => {
     const items = [...readLocalStore().galleryItems]
@@ -3460,7 +3693,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       });
       res.status(201).json({ item });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3474,7 +3707,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       });
       res.json({ ok: true });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3518,7 +3751,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       });
       res.status(201).json({ log });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3634,7 +3867,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         supportOnline: settings.supportOnline !== false,
       });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3656,7 +3889,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         supportOnline: settings.supportOnline !== false,
       });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -3732,72 +3965,6 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         broadcastOffersUpdated();
         return { conversation: conv, customerMsg, autoAckMsg, messages: conv.messages, autoAckSent };
       });
-
-      // Persist trusted message + server-generated auto-acknowledgment to Firestore via Admin SDK
-      // when server credentials are configured. Clients can never write sender: 'agent' / isAutoAck.
-      const fsDb = getFirebaseAdminFirestore();
-      if (fsDb) {
-        try {
-          const conv = result.conversation;
-          const convRef = fsDb.collection('support_conversations').doc(conv.id);
-          const ownerUid = conv.ownerUid || null;
-          await convRef.set(
-            {
-              id: conv.id,
-              ...(ownerUid ? { ownerUid } : {}),
-              visitorKey: conv.visitorKey || '',
-              customerName: conv.customerName,
-              customerEmail: conv.customerEmail || '',
-              customerWhatsapp: conv.customerWhatsapp || '',
-              topic: conv.topic || 'Support',
-              status: conv.status || 'open',
-              lastMessageText: conv.lastMessageText || text.slice(0, 1000),
-              lastSender: 'customer',
-              unreadByAdmin: true,
-              unreadCount: Math.max(0, Number(conv.unreadCount) || 1),
-              ackSent: Boolean(conv.ackSent),
-              customerTypingAt: null,
-              updatedAt: conv.updatedAt,
-            },
-            { merge: true }
-          );
-          await convRef.collection('messages').doc(result.customerMsg.id).set(
-            {
-              id: result.customerMsg.id,
-              conversationId: conv.id,
-              ...(ownerUid ? { ownerUid } : {}),
-              sender: 'customer',
-              text: result.customerMsg.text,
-              visitorKey: conv.visitorKey || '',
-              status: 'delivered',
-              deliveredAt: result.customerMsg.deliveredAt,
-              isAutoAck: false,
-              timestamp: result.customerMsg.timestamp,
-              createdAt: result.customerMsg.timestamp,
-            },
-            { merge: true }
-          );
-          if (result.autoAckMsg) {
-            await convRef.collection('messages').doc(result.autoAckMsg.id).set(
-              {
-                id: result.autoAckMsg.id,
-                conversationId: conv.id,
-                ...(ownerUid ? { ownerUid } : {}),
-                sender: 'agent',
-                text: result.autoAckMsg.text,
-                status: 'delivered',
-                deliveredAt: result.autoAckMsg.deliveredAt,
-                isAutoAck: true,
-                timestamp: result.autoAckMsg.timestamp,
-                createdAt: result.autoAckMsg.timestamp,
-              },
-              { merge: true }
-            );
-          }
-        } catch (syncErr) {
-          console.warn('[Firestore Admin Chat Sync]', (syncErr as Error).message);
-        }
-      }
 
       res.status(201).json({
         conversation: toConversationHeader(result.conversation),
@@ -3886,7 +4053,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         totalUnreadCount,
       });
     } catch (err) {
-      res.status(500).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 
@@ -4009,7 +4176,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const next = await updateWebsiteSettings({ supportOnline }, admin?.id);
       res.json({ supportOnline: next.supportOnline !== false });
     } catch (err) {
-      res.status(400).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
     }
   });
 }
@@ -4328,49 +4495,55 @@ export async function createServerBooking(params: {
     return record;
   });
 
-  // Also persist to Firestore via Admin SDK if service credentials are available
-  const fsDb = getFirebaseAdminFirestore();
-  if (fsDb) {
-    try {
-      await fsDb.collection('bookings').doc(booking.id).set(booking, { merge: true });
-      await fsDb
-        .collection('payment_records')
-        .doc(`pay_${booking.id}`)
-        .set(
-          {
-            id: `pay_${booking.id}`,
-            bookingId: booking.id,
-            bookingReference: booking.bookingReference,
-            customerName: booking.customerName,
-            customerEmail: booking.customerEmail,
-            amountAed: booking.finalAmountAed,
-            discountAed: booking.packageDiscountAed + booking.promoDiscountAed,
-            paymentMethod: booking.paymentMethod,
-            paymentStatus: booking.paymentStatus,
-            recordedBy: 'server',
-            paidAt: null,
-            createdAt: booking.createdAt,
-            updatedAt: booking.updatedAt || booking.createdAt,
-          },
-          { merge: true }
-        );
-    } catch {
-      if (process.env.NODE_ENV !== 'production') {
-        console.warn('[Booking Sync] Remote sync deferred.');
-      }
-    }
-  }
-
   return { booking, pricing };
 }
 
-function aggregateCustomersFromBookings(bookings: BookingRecord[]): CustomerSummaryRecord[] {
-  const byKey = new Map<string, CustomerSummaryRecord>();
+function normalizeCustomerPhoneKey(rawPhone: string): string {
+  let digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  // Normalize UAE local mobile numbers (e.g. 0501234567 -> 971501234567)
+  if (digits.length === 10 && digits.startsWith('05')) {
+    digits = `971${digits.slice(1)}`;
+  }
+  return digits.length >= 6 ? digits : '';
+}
 
-  for (const b of bookings) {
-    const phoneKey = b.customerPhone.replace(/\D/g, '');
-    const emailKey = b.customerEmail.trim().toLowerCase();
-    const key = phoneKey.length >= 6 ? `tel:${phoneKey}` : emailKey ? `mail:${emailKey}` : `name:${b.customerName.toLowerCase()}`;
+function normalizeCustomerEmailKey(rawEmail: string): string {
+  const clean = String(rawEmail || '').trim().toLowerCase();
+  return clean && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean) ? clean : '';
+}
+
+export function aggregateCustomersFromBookings(bookings: BookingRecord[]): CustomerSummaryRecord[] {
+  const byKey = new Map<string, CustomerSummaryRecord>();
+  const phoneToKey = new Map<string, string>();
+  const emailToKey = new Map<string, string>();
+
+  // Process oldest -> newest so canonical profile key stays stable as new bookings arrive
+  const chronological = [...bookings].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+  for (const b of chronological) {
+    const phoneKey = normalizeCustomerPhoneKey(b.customerPhone);
+    const emailKey = normalizeCustomerEmailKey(b.customerEmail);
+
+    const existingKey =
+      (phoneKey && phoneToKey.get(phoneKey)) ||
+      (emailKey && emailToKey.get(emailKey)) ||
+      null;
+
+    // Never falsely merge two unrelated guests who happen to share a name with no phone/email
+    const key =
+      existingKey ||
+      (phoneKey
+        ? `tel:${phoneKey}`
+        : emailKey
+        ? `mail:${emailKey}`
+        : `booking:${b.id}`);
+
+    if (phoneKey && !phoneToKey.has(phoneKey)) phoneToKey.set(phoneKey, key);
+    if (emailKey && !emailToKey.has(emailKey)) emailToKey.set(emailKey, key);
 
     const isCancelled = b.bookingStatus === 'cancelled';
     const isConfirmedOrDone = b.bookingStatus === 'confirmed' || b.bookingStatus === 'completed';
@@ -4398,14 +4571,21 @@ function aggregateCustomersFromBookings(bookings: BookingRecord[]): CustomerSumm
         existing.totalSavedAed += b.packageDiscountAed + b.promoDiscountAed;
       }
       if (b.travelDate > existing.lastTourDate) existing.lastTourDate = b.travelDate;
-      if (b.createdAt > existing.lastBookedAt) existing.lastBookedAt = b.createdAt;
+      if (b.createdAt > existing.lastBookedAt) {
+        existing.lastBookedAt = b.createdAt;
+        if (b.customerName) existing.customerName = b.customerName;
+      }
       if (!existing.customerEmail && b.customerEmail) existing.customerEmail = b.customerEmail;
-      existing.bookingReferences.push(b.bookingReference);
+      if (!existing.customerPhone && b.customerPhone) existing.customerPhone = b.customerPhone;
+      if (!existing.bookingReferences.includes(b.bookingReference)) {
+        existing.bookingReferences.push(b.bookingReference);
+      }
     }
   }
 
   return Array.from(byKey.values()).sort((a, b) => b.lastBookedAt.localeCompare(a.lastBookedAt));
 }
+
 
 export async function getAdminBookingsAndCustomers() {
   let bookings: BookingRecord[] = [];

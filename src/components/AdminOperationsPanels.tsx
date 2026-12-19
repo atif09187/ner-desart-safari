@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -1139,10 +1139,21 @@ export function AdminBookingsOrdersPanel({
 
 export function AdminCustomersCrmPanel({
   customers,
+  bookings = [],
 }: {
   customers: CustomerSummaryRecord[];
+  bookings?: BookingRecord[];
 }) {
   const [search, setSearch] = useState('');
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
+  const bookingsByRef = useMemo(() => {
+    const map = new Map<string, BookingRecord>();
+    for (const b of bookings) {
+      map.set(b.bookingReference, b);
+    }
+    return map;
+  }, [bookings]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1165,7 +1176,7 @@ export function AdminCustomersCrmPanel({
             <span>Customers &amp; Booking History</span>
           </h2>
           <p className="text-xs text-[#5D554B] tabular-nums">
-            {customers.length} unique guest profiles aggregated from Safari orders
+            {customers.length} unique guest profiles linked to Safari orders
           </p>
         </div>
 
@@ -1274,37 +1285,90 @@ export function AdminCustomersCrmPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5DAC8]">
-              {filtered.map((c) => (
-                <tr key={c.key} className="hover:bg-[#FAF7F2]/60">
-                  <td className="px-4 py-3 font-semibold text-[#141210]">{c.customerName}</td>
-                  <td className="px-4 py-3">
-                    <span className="flex items-center gap-1">
-                      <Phone className="h-3 w-3 text-[#B8531E]" aria-hidden="true" />
-                      <span>{c.customerPhone}</span>
-                    </span>
-                    {c.customerEmail && (
-                      <span className="flex items-center gap-1 text-[11px] text-[#5D554B]">
-                        <Mail className="h-3 w-3" aria-hidden="true" />
-                        <span>{c.customerEmail}</span>
-                      </span>
+              {filtered.map((c) => {
+                const isOpen = expandedKey === c.key;
+                const linkedBookings = c.bookingReferences
+                  .map((ref) => bookingsByRef.get(ref))
+                  .filter((b): b is BookingRecord => Boolean(b))
+                  .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+                return (
+                  <Fragment key={c.key}>
+                    <tr
+                      onClick={() => setExpandedKey(isOpen ? null : c.key)}
+                      className="hover:bg-[#FAF7F2]/60 cursor-pointer"
+                    >
+                      <td className="px-4 py-3 font-semibold text-[#141210]">{c.customerName}</td>
+                      <td className="px-4 py-3">
+                        <span className="flex items-center gap-1">
+                          <Phone className="h-3 w-3 text-[#B8531E]" aria-hidden="true" />
+                          <span>{c.customerPhone}</span>
+                        </span>
+                        {c.customerEmail && (
+                          <span className="flex items-center gap-1 text-[11px] text-[#5D554B]">
+                            <Mail className="h-3 w-3" aria-hidden="true" />
+                            <span>{c.customerEmail}</span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-semibold">
+                        {c.bookingsCount} ({c.confirmedBookingsCount} confirmed)
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-[#116B3C]">
+                        AED {c.totalSpentAed.toLocaleString('en-US')}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-[#B8531E]">
+                        AED {c.totalSavedAed.toLocaleString('en-US')}
+                      </td>
+                      <td className="px-4 py-3">{c.lastTourDate}</td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-[#5D554B]">
+                        {c.bookingReferences.slice(0, 3).join(', ')}
+                        {c.bookingReferences.length > 3 ? ` +${c.bookingReferences.length - 3}` : ''}
+                      </td>
+                    </tr>
+                    {isOpen && linkedBookings.length > 0 && (
+                      <tr className="bg-[#FAF7F2]/80">
+                        <td colSpan={7} className="px-4 py-3">
+                          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#5D554B]">
+                            Booking History ({linkedBookings.length})
+                          </p>
+                          <div className="overflow-x-auto rounded-lg border border-[#E5DAC8] bg-white">
+                            <table className="w-full text-left text-[11px] tabular-nums">
+                              <thead className="border-b border-[#E5DAC8] bg-[#FAF7F2] text-[#5D554B]">
+                                <tr>
+                                  <th className="px-3 py-2">Ref</th>
+                                  <th className="px-3 py-2">Package</th>
+                                  <th className="px-3 py-2">Tour Date</th>
+                                  <th className="px-3 py-2">Status</th>
+                                  <th className="px-3 py-2">Payment</th>
+                                  <th className="px-3 py-2">Discount</th>
+                                  <th className="px-3 py-2">Total</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#E5DAC8]">
+                                {linkedBookings.map((b) => (
+                                  <tr key={b.id}>
+                                    <td className="px-3 py-2 font-mono text-[#141210]">{b.bookingReference}</td>
+                                    <td className="px-3 py-2">{b.packageName}</td>
+                                    <td className="px-3 py-2">{b.travelDate}</td>
+                                    <td className="px-3 py-2 capitalize">{b.bookingStatus}</td>
+                                    <td className="px-3 py-2 capitalize">{b.paymentStatus.replace('_', ' ')}</td>
+                                    <td className="px-3 py-2 text-[#B8531E]">
+                                      AED {(b.packageDiscountAed + b.promoDiscountAed).toLocaleString('en-US')}
+                                    </td>
+                                    <td className="px-3 py-2 font-semibold text-[#116B3C]">
+                                      AED {b.finalAmountAed.toLocaleString('en-US')}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </td>
-                  <td className="px-4 py-3 font-semibold">
-                    {c.bookingsCount} ({c.confirmedBookingsCount} confirmed)
-                  </td>
-                  <td className="px-4 py-3 font-semibold text-[#116B3C]">
-                    AED {c.totalSpentAed.toLocaleString('en-US')}
-                  </td>
-                  <td className="px-4 py-3 font-semibold text-[#B8531E]">
-                    AED {c.totalSavedAed.toLocaleString('en-US')}
-                  </td>
-                  <td className="px-4 py-3">{c.lastTourDate}</td>
-                  <td className="px-4 py-3 font-mono text-[11px] text-[#5D554B]">
-                    {c.bookingReferences.slice(0, 3).join(', ')}
-                    {c.bookingReferences.length > 3 ? ` +${c.bookingReferences.length - 3}` : ''}
-                  </td>
-                </tr>
-              ))}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>

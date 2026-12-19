@@ -33,7 +33,7 @@ function writeDismissedFlag(): void {
 export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
   const { pathname } = useLocation();
   const { t } = useLanguage();
-  const { buildWhatsAppUrl, siteSettings } = useSiteData();
+  const { buildWhatsAppUrl } = useSiteData();
 
   const [popupOpen, setPopupOpen] = useState(false);
   const [supportChatOpen, setSupportChatOpen] = useState(false);
@@ -88,19 +88,19 @@ export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
         </div>
       )}
 
-      {/* Non-intrusive Welcome Prompt (Desktop/Tablet only unless opened) */}
+      {/* Compact Welcome Prompt (never auto-opens on narrow mobile screens) */}
       {popupOpen && !supportChatOpen && (
         <aside
           role="region"
           aria-label={t.floatingWhatsapp.badgeLabel}
-          className="w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-[#D2C0A4] bg-[#FAF7F2] p-3.5 text-[#141210] shadow-[0_14px_34px_rgba(20,18,16,0.16)]"
+          className="w-[min(14.75rem,calc(100vw-2rem))] sm:w-[15.5rem] rounded-xl border border-[#D2C0A4] bg-[#FAF7F2] p-3 text-[#141210] shadow-[0_10px_28px_rgba(20,18,16,0.14)]"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#116B3C] text-white">
-                <WhatsAppIcon className="h-4 w-4" />
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#116B3C] text-white">
+                <WhatsAppIcon className="h-3.5 w-3.5" />
               </span>
-              <p className="text-xs font-semibold tracking-tight text-[#141210] truncate">
+              <p className="text-xs font-semibold leading-tight text-[#141210]">
                 {t.floatingWhatsapp.greetingTitle}
               </p>
             </div>
@@ -108,31 +108,22 @@ export function WhatsAppFloat({ customMessage }: WhatsAppFloatProps) {
               type="button"
               onClick={handleDismiss}
               aria-label={t.floatingWhatsapp.dismissLabel}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#5D554B] transition-colors hover:bg-[#E5DAC8]/60 hover:text-[#141210] cursor-pointer"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#5D554B] transition-colors hover:bg-[#E5DAC8]/60 hover:text-[#141210] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 
-          <p className="mt-1.5 text-xs leading-relaxed text-[#5D554B]">
-            {t.floatingWhatsapp.greetingSubtitle}
-          </p>
-
-          <div className="mt-2.5 flex items-center justify-between gap-2">
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={writeDismissedFlag}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#116B3C] px-3 py-2 text-xs font-semibold tracking-wide text-white transition-colors hover:bg-[#0C502C] whitespace-nowrap min-h-[38px]"
-            >
-              <WhatsAppIcon className="h-3.5 w-3.5" />
-              <span>{t.floatingWhatsapp.greetingCta}</span>
-            </a>
-          </div>
-          <p className="mt-1.5 text-[10px] text-[#5D554B] tabular-nums">
-            {siteSettings.whatsappDisplay}
-          </p>
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={writeDismissedFlag}
+            className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#116B3C] px-3 py-2 text-xs font-semibold tracking-wide text-white transition-colors hover:bg-[#0C502C] whitespace-nowrap min-h-[36px]"
+          >
+            <WhatsAppIcon className="h-3.5 w-3.5" />
+            <span>Continue to Chat</span>
+          </a>
         </aside>
       )}
 

@@ -1,11 +1,30 @@
 import fs from 'fs';
-import { createRequire } from 'module';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { App, applicationDefault, cert, getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { Auth, getAuth } from 'firebase-admin/auth';
 import { Firestore, getFirestore } from 'firebase-admin/firestore';
 
-const require = createRequire(import.meta.url);
-const firebaseConfig = require('../../firebase-applet-config.json');
+function loadFirebaseAppletConfig(): { projectId?: string } {
+  const thisDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(thisDir, '../firebase-applet-config.json'),
+    path.resolve(thisDir, '../../firebase-applet-config.json'),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as { projectId?: string };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return {};
+}
+
+const firebaseConfig = loadFirebaseAppletConfig();
 
 let cachedApp: App | null = null;
 let hasServiceCredentials = false;

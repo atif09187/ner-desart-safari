@@ -2,11 +2,10 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { getRouteSeoMeta, RouteSeoOptions } from './src/seo/route-seo.ts';
 import { CONTACT_CONFIG } from './src/config/contact-config.ts';
 import { SAFARI_PACKAGES } from './src/config/package-data.ts';
-import { registerOfferApiRoutes } from './src/server/offers-service.ts';
+import { initializePersistenceStore, registerOfferApiRoutes } from './src/server/offers-service.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,6 +116,7 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '1mb' }));
+  await initializePersistenceStore();
   registerOfferApiRoutes(app);
 
   app.get('/robots.txt', (_req, res) => {
@@ -172,6 +172,7 @@ async function startServer() {
   });
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'custom',
