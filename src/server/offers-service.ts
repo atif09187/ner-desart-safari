@@ -12,6 +12,7 @@ import {
   getFirebaseProjectId,
   hasFirebaseServiceCredentials,
   verifyFirebaseAdminToken,
+  verifyFirebaseAdminTokenDetailed,
 } from './firebase-admin.ts';
 import { durationToMs, getDubaiDateIso, parseDubaiTimestampMs } from '../lib/dubai-time.ts';
 import {
@@ -2676,11 +2677,80 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     return res.status(403).json({ error: 'Public admin registration is disabled.' });
   });
 
+  const ALLOWED_CLIENT_AUTH_STAGES = new Set([
+    'firebase_signin_failed',
+    'firebase_rate_limited',
+    'firebase_network_error',
+    'client_email_unverified',
+    'client_admin_doc_not_found',
+    'client_admin_doc_inactive',
+    'client_firestore_admin_read_denied',
+    'client_token_refresh_failed',
+    'anonymous_user_rejected',
+    'no_firebase_user',
+    'client_unknown',
+  ]);
+
+  const maskEmailHint = (email: string): string => {
+    const clean = String(email || '').trim().toLowerCase();
+    const at = clean.indexOf('@');
+    if (at <= 0) return 'none';
+    const local = clean.slice(0, at);
+    const domain = clean.slice(at + 1);
+    return `${local.slice(0, 2)}***@${domain}`;
+  };
+
+  const maskUid = (uid?: string): string => {
+    const clean = String(uid || '').trim();
+    if (!clean) return 'none';
+    return clean.length <= 8 ? `${clean.slice(0, 2)}***` : `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+  };
+
+  const logAdminAuthDiagnostic = (payload: {
+    source: 'client' | 'server';
+    stage: string;
+    code?: string;
+    email?: string;
+    uid?: string;
+    emailVerified?: boolean;
+    hasCustomClaim?: boolean;
+    hasServiceCredentials?: boolean;
+    role?: string;
+  }) => {
+    const safeCode = payload.code && /^[a-zA-Z0-9/_-]{1,64}$/.test(payload.code) ? payload.code : undefined;
+    const line = JSON.stringify({
+      ts: new Date().toISOString(),
+      source: payload.source,
+      stage: payload.stage,
+      ...(safeCode ? { code: safeCode } : {}),
+      email: maskEmailHint(payload.email || ''),
+      ...(payload.uid ? { uid: maskUid(payload.uid) } : {}),
+      ...(typeof payload.emailVerified === 'boolean' ? { emailVerified: payload.emailVerified } : {}),
+      ...(typeof payload.hasCustomClaim === 'boolean' ? { hasCustomClaim: payload.hasCustomClaim } : {}),
+      ...(typeof payload.hasServiceCredentials === 'boolean'
+        ? { hasServiceCredentials: payload.hasServiceCredentials }
+        : {}),
+      ...(payload.role ? { role: payload.role } : {}),
+    });
+    const expectedStages = new Set([
+      'session_verified',
+      'firebase_signin_failed',
+      'client_email_unverified',
+      'email_unverified',
+    ]);
+    if (expectedStages.has(payload.stage)) {
+      console.info('[AdminAuthDiagnostic]', line);
+    } else {
+      console.warn('[AdminAuthDiagnostic]', line);
+    }
+  };
+
   app.post('/api/admin/auth/precheck', (req, res) => {
     const clientIp = getRequestClientIp(req);
     const email = String(req.body?.email || '').trim().toLowerCase();
     const rate = checkAdminAuthRateLimit(clientIp, email);
     if (rate.limited) {
+      logAdminAuthDiagnostic({ source: 'server', stage: 'rate_limited_precheck', email });
       res.setHeader('Retry-After', String(rate.retryAfterSeconds));
       return res.status(429).json({
         error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
@@ -2692,6 +2762,11 @@ export function registerOfferApiRoutes(app: import('express').Express) {
   app.post('/api/admin/auth/failure', (req, res) => {
     const clientIp = getRequestClientIp(req);
     const email = String(req.body?.email || '').trim().toLowerCase();
+    const rawStage = String(req.body?.stage || '').trim();
+    const stage = ALLOWED_CLIENT_AUTH_STAGES.has(rawStage) ? rawStage : 'client_unknown';
+    const code = String(req.body?.code || '').trim();
+    logAdminAuthDiagnostic({ source: 'client', stage, code, email });
+
     const result = recordAdminAuthFailure(clientIp, email);
     if (result.limited) {
       res.setHeader('Retry-After', String(result.retryAfterSeconds));
@@ -2707,30 +2782,80 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     const emailHint = String(req.body?.email || '').trim().toLowerCase();
     const rate = checkAdminAuthRateLimit(clientIp, emailHint);
     if (rate.limited) {
+      logAdminAuthDiagnostic({ source: 'server', stage: 'rate_limited_session', email: emailHint });
       res.setHeader('Retry-After', String(rate.retryAfterSeconds));
       return res.status(429).json({
         error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
       });
     }
 
-    const admin = await authenticateAdminRequest(req);
-    if (!admin) {
-      const failResult = recordAdminAuthFailure(clientIp, emailHint);
-      if (failResult.limited) {
-        res.setHeader('Retry-After', String(failResult.retryAfterSeconds));
-        return res.status(429).json({
-          error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
-        });
-      }
+    const authHeader = req.headers.authorization || '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match || !match[1].trim()) {
+      logAdminAuthDiagnostic({ source: 'server', stage: 'missing_bearer_token', email: emailHint });
+      recordAdminAuthFailure(clientIp, emailHint);
       return res.status(401).json({ error: 'Invalid email address or password.' });
     }
 
-    clearAdminAuthRateLimit(clientIp, admin.email || emailHint);
-    return res.json({
-      authenticated: true,
-      email: admin.email,
-      role: admin.role,
+    const token = match[1].trim();
+    if (isAdminBearerTokenRevoked(token)) {
+      logAdminAuthDiagnostic({ source: 'server', stage: 'token_revoked', email: emailHint });
+      recordAdminAuthFailure(clientIp, emailHint);
+      return res.status(401).json({ error: 'Invalid email address or password.' });
+    }
+
+    const detailed = await verifyFirebaseAdminTokenDetailed(token);
+    if (detailed.admin) {
+      clearAdminAuthRateLimit(clientIp, detailed.admin.email || emailHint);
+      logAdminAuthDiagnostic({
+        source: 'server',
+        stage: 'session_verified',
+        email: detailed.admin.email || emailHint,
+        uid: detailed.admin.uid,
+        role: detailed.admin.role,
+        emailVerified: true,
+        hasCustomClaim: detailed.hasCustomClaim,
+        hasServiceCredentials: detailed.hasServiceCredentials,
+      });
+      return res.json({
+        authenticated: true,
+        email: detailed.admin.email,
+        role: detailed.admin.role,
+      });
+    }
+
+    // Fallback check only if local passcode mode is explicitly enabled
+    if (process.env.ADMIN_PASSCODE?.trim()) {
+      const local = verifyLocalAdminToken(token);
+      if (local) {
+        clearAdminAuthRateLimit(clientIp, emailHint);
+        return res.json({
+          authenticated: true,
+          email: 'admin@local-preview',
+          role: local.role,
+        });
+      }
+    }
+
+    logAdminAuthDiagnostic({
+      source: 'server',
+      stage: detailed.stage,
+      code: detailed.code,
+      email: emailHint,
+      uid: detailed.uid,
+      emailVerified: detailed.emailVerified,
+      hasCustomClaim: detailed.hasCustomClaim,
+      hasServiceCredentials: detailed.hasServiceCredentials,
     });
+
+    const failResult = recordAdminAuthFailure(clientIp, emailHint);
+    if (failResult.limited) {
+      res.setHeader('Retry-After', String(failResult.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+      });
+    }
+    return res.status(401).json({ error: 'Invalid email address or password.' });
   });
 
   app.post('/api/admin/auth/login', (req, res) => {
@@ -2769,7 +2894,11 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     res.json({ ok: true });
   });
 
-  // Admin Protected Middleware
+  // Admin Protected Middleware (Strict Role Separation)
+  // offer_admin is restricted ONLY to /api/admin/offers*, /api/admin/analytics,
+  // /api/admin/settings (promotion settings), and scoped activity-logs writes.
+  const OFFER_ADMIN_ACTIVITY_COLLECTIONS = new Set(['offers', 'promotion_settings']);
+
   const requireAdminRead = async (req: Request, res: Response, next: NextFunction) => {
     const admin = await authenticateAdminRequest(req);
     if (!admin) {
@@ -2785,6 +2914,30 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
     if (admin.role === 'analyst') {
+      return res.status(403).json({ error: 'You do not have permission to perform this action.' });
+    }
+    (req as Request & { admin?: AuthenticatedAdmin }).admin = admin;
+    next();
+  };
+
+  const requireCoreAdminRead = async (req: Request, res: Response, next: NextFunction) => {
+    const admin = await authenticateAdminRequest(req);
+    if (!admin) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    if (admin.role === 'offer_admin') {
+      return res.status(403).json({ error: 'You do not have permission to access this resource.' });
+    }
+    (req as Request & { admin?: AuthenticatedAdmin }).admin = admin;
+    next();
+  };
+
+  const requireCoreAdminWrite = async (req: Request, res: Response, next: NextFunction) => {
+    const admin = await authenticateAdminRequest(req);
+    if (!admin) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    if (admin.role === 'analyst' || admin.role === 'offer_admin') {
       return res.status(403).json({ error: 'You do not have permission to perform this action.' });
     }
     (req as Request & { admin?: AuthenticatedAdmin }).admin = admin;
@@ -2876,7 +3029,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
   });
 
   // Admin Testimonials CRUD
-  app.get('/api/admin/testimonials', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/testimonials', requireCoreAdminRead, async (_req, res) => {
     try {
       const testimonials = await getAdminAllTestimonials();
       res.json({ testimonials });
@@ -2885,7 +3038,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.post('/api/admin/testimonials', requireAdminWrite, async (req, res) => {
+  app.post('/api/admin/testimonials', requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
       const testimonial = await upsertTestimonialRecord(req.body || {}, undefined, admin?.id);
@@ -2895,7 +3048,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.put('/api/admin/testimonials/:id', requireAdminWrite, async (req, res) => {
+  app.put('/api/admin/testimonials/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const testimonial = await upsertTestimonialRecord(req.body || {}, req.params.id);
       res.json({ testimonial });
@@ -2904,7 +3057,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.patch('/api/admin/testimonials/:id/publish', requireAdminWrite, async (req, res) => {
+  app.patch('/api/admin/testimonials/:id/publish', requireCoreAdminWrite, async (req, res) => {
     try {
       const testimonial = await toggleTestimonialPublishedRecord(
         req.params.id,
@@ -2916,7 +3069,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.delete('/api/admin/testimonials/:id', requireAdminWrite, async (req, res) => {
+  app.delete('/api/admin/testimonials/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       await deleteTestimonialRecord(req.params.id);
       res.json({ ok: true });
@@ -2985,7 +3138,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/scratch', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/scratch', requireCoreAdminRead, async (_req, res) => {
     try {
       const overview = await getScratchAdminOverview();
       res.json(overview);
@@ -2994,7 +3147,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.put('/api/admin/scratch/settings', requireAdminWrite, async (req, res) => {
+  app.put('/api/admin/scratch/settings', requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
       const settings = await updateScratchSettings(req.body || {}, admin?.id);
@@ -3004,7 +3157,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.post('/api/admin/scratch/rewards', requireAdminWrite, async (req, res) => {
+  app.post('/api/admin/scratch/rewards', requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
       const reward = await upsertScratchReward(req.body || {}, undefined, admin?.id);
@@ -3014,7 +3167,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.put('/api/admin/scratch/rewards/:id', requireAdminWrite, async (req, res) => {
+  app.put('/api/admin/scratch/rewards/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const reward = await upsertScratchReward(req.body || {}, req.params.id);
       res.json({ reward });
@@ -3023,7 +3176,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.delete('/api/admin/scratch/rewards/:id', requireAdminWrite, async (req, res) => {
+  app.delete('/api/admin/scratch/rewards/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       await deleteScratchReward(req.params.id);
       res.json({ ok: true });
@@ -3077,7 +3230,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/bookings', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/bookings', requireCoreAdminRead, async (_req, res) => {
     try {
       const overview = await getAdminBookingsAndCustomers();
       res.json(overview);
@@ -3086,7 +3239,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.patch('/api/admin/bookings/:id', requireAdminWrite, async (req, res) => {
+  app.patch('/api/admin/bookings/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const booking = await updateAdminBooking(req.params.id, req.body || {});
       res.json({ booking });
@@ -3095,7 +3248,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/support', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/support', requireCoreAdminRead, async (_req, res) => {
     try {
       const overview = await getAdminSupportInquiries();
       res.json(overview);
@@ -3104,7 +3257,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.patch('/api/admin/support/:id', requireAdminWrite, async (req, res) => {
+  app.patch('/api/admin/support/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const inquiry = await updateAdminSupportInquiry(req.params.id, req.body || {});
       res.json({ inquiry });
@@ -3113,7 +3266,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/reviews', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/reviews', requireCoreAdminRead, async (_req, res) => {
     try {
       const overview = await getAdminCustomerReviews();
       res.json(overview);
@@ -3122,7 +3275,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.post('/api/admin/reviews/import', requireAdminWrite, async (req, res) => {
+  app.post('/api/admin/reviews/import', requireCoreAdminWrite, async (req, res) => {
     try {
       const result = await importAdminCustomerReviews(req.body || {});
       res.status(201).json(result);
@@ -3132,7 +3285,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.patch('/api/admin/reviews/:id', requireAdminWrite, async (req, res) => {
+  app.patch('/api/admin/reviews/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const review = await updateAdminCustomerReview(req.params.id, req.body || {});
       res.json({ review });
@@ -3142,7 +3295,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.delete('/api/admin/reviews/:id', requireAdminWrite, async (req, res) => {
+  app.delete('/api/admin/reviews/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       await deleteAdminCustomerReview(req.params.id);
       res.json({ ok: true });
@@ -3173,7 +3326,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/packages', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/packages', requireCoreAdminRead, async (_req, res) => {
     try {
       const [packages, overrides] = await Promise.all([
         getEffectivePackages(),
@@ -3185,7 +3338,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.put('/api/admin/packages/:id', requireAdminWrite, async (req, res) => {
+  app.put('/api/admin/packages/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const result = await upsertPackageOverrideRecord(req.params.id, req.body || {});
       res.json(result);
@@ -3194,7 +3347,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/site-settings', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/site-settings', requireCoreAdminRead, async (_req, res) => {
     try {
       const settings = await getWebsiteSettings();
       res.json({ settings });
@@ -3203,7 +3356,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.put('/api/admin/site-settings', requireAdminWrite, async (req, res) => {
+  app.put('/api/admin/site-settings', requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
       const settings = await updateWebsiteSettings(req.body || {}, admin?.id);
@@ -3213,7 +3366,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/notifications', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/notifications', requireCoreAdminRead, async (_req, res) => {
     try {
       const result = await getAdminNotifications();
       res.json(result);
@@ -3222,7 +3375,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.patch('/api/admin/notifications/read-all', requireAdminWrite, async (_req, res) => {
+  app.patch('/api/admin/notifications/read-all', requireCoreAdminWrite, async (_req, res) => {
     try {
       await markAllNotificationsRead();
       res.json({ ok: true });
@@ -3231,7 +3384,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.patch('/api/admin/notifications/:id', requireAdminWrite, async (req, res) => {
+  app.patch('/api/admin/notifications/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const notification = await markNotificationRead(
         req.params.id,
@@ -3243,7 +3396,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/reports/revenue', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/reports/revenue', requireCoreAdminRead, async (_req, res) => {
     try {
       const report = await getAdminRevenueReport();
       res.json(report);
@@ -3252,7 +3405,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/firebase/status', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/firebase/status', requireCoreAdminRead, async (_req, res) => {
     const fsDb = getFirebaseAdminFirestore();
     res.json({
       cloudSyncConfigured: Boolean(fsDb),
@@ -3267,14 +3420,14 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     res.json({ gallery: items });
   });
 
-  app.get('/api/admin/gallery', requireAdminRead, (_req, res) => {
+  app.get('/api/admin/gallery', requireCoreAdminRead, (_req, res) => {
     const items = [...readLocalStore().galleryItems].sort(
       (a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100)
     );
     res.json({ gallery: items });
   });
 
-  app.post('/api/admin/gallery', requireAdminWrite, async (req, res) => {
+  app.post('/api/admin/gallery', requireCoreAdminWrite, async (req, res) => {
     try {
       const body = req.body || {};
       const item = await withStoreLock(async () => {
@@ -3311,7 +3464,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.delete('/api/admin/gallery/:id', requireAdminWrite, async (req, res) => {
+  app.delete('/api/admin/gallery/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       await withStoreLock(async () => {
         const store = readLocalStore();
@@ -3325,14 +3478,14 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/payments', requireAdminRead, (_req, res) => {
+  app.get('/api/admin/payments', requireCoreAdminRead, (_req, res) => {
     const payments = [...readLocalStore().paymentRecords].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt)
     );
     res.json({ payments });
   });
 
-  app.get('/api/admin/activity-logs', requireAdminRead, (_req, res) => {
+  app.get('/api/admin/activity-logs', requireCoreAdminRead, (_req, res) => {
     const logs = [...readLocalStore().activityLogs].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt)
     );
@@ -3343,12 +3496,16 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     try {
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
       const body = req.body || {};
+      const targetCollection = String(body.targetCollection || 'system').slice(0, 80);
+      if (admin?.role === 'offer_admin' && !OFFER_ADMIN_ACTIVITY_COLLECTIONS.has(targetCollection)) {
+        return res.status(403).json({ error: 'You do not have permission to log activity for this resource.' });
+      }
       const log: AdminActivityLog = {
         id: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
         actorUid: admin?.id || 'admin',
         actorEmail: admin?.email || 'admin',
         action: String(body.action || 'admin_action').slice(0, 80),
-        targetCollection: String(body.targetCollection || 'system').slice(0, 80),
+        targetCollection,
         targetId: body.targetId ? String(body.targetId).slice(0, 128) : null,
         summary: String(body.summary || '').slice(0, 500),
         createdAt: new Date().toISOString(),
@@ -3546,11 +3703,12 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         conv.updatedAt = nowIso;
 
         let autoAckSent = false;
+        let autoAckMsg: SupportMessage | null = null;
         if (!conv.ackSent) {
           conv.ackSent = true;
           autoAckSent = true;
           const ackIso = new Date(nowMs + 10).toISOString();
-          const ackMsg: SupportMessage = {
+          autoAckMsg = {
             id: `msg_${nowMs + 10}_ack`,
             conversationId: conv.id,
             sender: 'agent',
@@ -3560,7 +3718,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
             deliveredAt: ackIso,
             isAutoAck: true,
           };
-          conv.messages.push(ackMsg);
+          conv.messages.push(autoAckMsg);
         }
 
         appendLocalNotification(store, {
@@ -3572,8 +3730,74 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
         writeLocalStore(store);
         broadcastOffersUpdated();
-        return { conversation: conv, messages: conv.messages, autoAckSent };
+        return { conversation: conv, customerMsg, autoAckMsg, messages: conv.messages, autoAckSent };
       });
+
+      // Persist trusted message + server-generated auto-acknowledgment to Firestore via Admin SDK
+      // when server credentials are configured. Clients can never write sender: 'agent' / isAutoAck.
+      const fsDb = getFirebaseAdminFirestore();
+      if (fsDb) {
+        try {
+          const conv = result.conversation;
+          const convRef = fsDb.collection('support_conversations').doc(conv.id);
+          const ownerUid = conv.ownerUid || null;
+          await convRef.set(
+            {
+              id: conv.id,
+              ...(ownerUid ? { ownerUid } : {}),
+              visitorKey: conv.visitorKey || '',
+              customerName: conv.customerName,
+              customerEmail: conv.customerEmail || '',
+              customerWhatsapp: conv.customerWhatsapp || '',
+              topic: conv.topic || 'Support',
+              status: conv.status || 'open',
+              lastMessageText: conv.lastMessageText || text.slice(0, 1000),
+              lastSender: 'customer',
+              unreadByAdmin: true,
+              unreadCount: Math.max(0, Number(conv.unreadCount) || 1),
+              ackSent: Boolean(conv.ackSent),
+              customerTypingAt: null,
+              updatedAt: conv.updatedAt,
+            },
+            { merge: true }
+          );
+          await convRef.collection('messages').doc(result.customerMsg.id).set(
+            {
+              id: result.customerMsg.id,
+              conversationId: conv.id,
+              ...(ownerUid ? { ownerUid } : {}),
+              sender: 'customer',
+              text: result.customerMsg.text,
+              visitorKey: conv.visitorKey || '',
+              status: 'delivered',
+              deliveredAt: result.customerMsg.deliveredAt,
+              isAutoAck: false,
+              timestamp: result.customerMsg.timestamp,
+              createdAt: result.customerMsg.timestamp,
+            },
+            { merge: true }
+          );
+          if (result.autoAckMsg) {
+            await convRef.collection('messages').doc(result.autoAckMsg.id).set(
+              {
+                id: result.autoAckMsg.id,
+                conversationId: conv.id,
+                ...(ownerUid ? { ownerUid } : {}),
+                sender: 'agent',
+                text: result.autoAckMsg.text,
+                status: 'delivered',
+                deliveredAt: result.autoAckMsg.deliveredAt,
+                isAutoAck: true,
+                timestamp: result.autoAckMsg.timestamp,
+                createdAt: result.autoAckMsg.timestamp,
+              },
+              { merge: true }
+            );
+          }
+        } catch (syncErr) {
+          console.warn('[Firestore Admin Chat Sync]', (syncErr as Error).message);
+        }
+      }
 
       res.status(201).json({
         conversation: toConversationHeader(result.conversation),
@@ -3645,7 +3869,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.get('/api/admin/support-conversations', requireAdminRead, async (_req, res) => {
+  app.get('/api/admin/support-conversations', requireCoreAdminRead, async (_req, res) => {
     try {
       const settings = await getWebsiteSettings();
       const store = readLocalStore();
@@ -3666,7 +3890,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.post('/api/admin/support-conversations/:id/reply', requireAdminWrite, async (req, res) => {
+  app.post('/api/admin/support-conversations/:id/reply', requireCoreAdminWrite, async (req, res) => {
     try {
       const text = String(req.body?.text || '').trim().slice(0, 2000);
       if (!text) {
@@ -3722,7 +3946,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.patch('/api/admin/support-conversations/:id', requireAdminWrite, async (req, res) => {
+  app.patch('/api/admin/support-conversations/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       const rawStatus = req.body?.status ? String(req.body.status).trim() : '';
       const markSeen = Boolean(req.body?.markSeen);
@@ -3758,7 +3982,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.post('/api/admin/support-conversations/:id/typing', requireAdminWrite, async (req, res) => {
+  app.post('/api/admin/support-conversations/:id/typing', requireCoreAdminWrite, async (req, res) => {
     try {
       const isTyping = Boolean(req.body?.isTyping);
       await withStoreLock(async () => {
@@ -3778,7 +4002,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.put('/api/admin/support-status', requireAdminWrite, async (req, res) => {
+  app.put('/api/admin/support-status', requireCoreAdminWrite, async (req, res) => {
     try {
       const supportOnline = Boolean(req.body?.supportOnline);
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
@@ -4572,12 +4796,16 @@ async function verifyBookingReferenceInLedger(ref: string | undefined): Promise<
   return /^(DXB|DDST)-[A-Z0-9-]{4,}$/.test(clean);
 }
 
-export async function getPublicApprovedReviews() {
-  let approved: CustomerReview[] = [];
+function toPublicReview(review: CustomerReview & { clientRequestId?: string }): CustomerReview {
+  const { bookingReference: _privateRef, clientRequestId: _privateReqId, ...publicFields } = review;
+  return publicFields;
+}
 
-  approved = readLocalStore()
+export async function getPublicApprovedReviews() {
+  const approved: CustomerReview[] = readLocalStore()
     .reviews.map(normalizeLocalReview)
-    .filter((r) => r.status === 'approved');
+    .filter((r) => r.status === 'approved')
+    .map(toPublicReview);
 
   const sorted = sortReviewsBySubmittedDesc(approved);
   const featuredExplicit = sorted.filter((r) => r.isFeatured).slice(0, MAX_FEATURED_REVIEWS);
@@ -4679,7 +4907,7 @@ export async function submitPublicCustomerReview(
         return {
           ok: true,
           status: 'pending',
-          review: existing,
+          review: toPublicReview(existing),
           isVerifiedBooking: existing.isVerifiedBooking,
           duplicatePrevented: true,
         };
@@ -4730,7 +4958,7 @@ export async function submitPublicCustomerReview(
     return {
       ok: true,
       status: 'pending',
-      review: record,
+      review: toPublicReview(record),
       isVerifiedBooking,
     };
   });

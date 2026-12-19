@@ -750,10 +750,18 @@ export function AdminOffersPage() {
       try {
         identity = await signInAdminWithFirebase(normalizedEmail, authPassword);
       } catch (err) {
+        const diagStage =
+          err && typeof err === 'object' && 'stage' in err ? String((err as { stage?: unknown }).stage || '') : '';
+        const diagCode =
+          err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
         const failResp = await fetch('/api/admin/auth/failure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: normalizedEmail }),
+          body: JSON.stringify({
+            email: normalizedEmail,
+            ...(diagStage ? { stage: diagStage } : {}),
+            ...(diagCode ? { code: diagCode } : {}),
+          }),
         }).catch(() => null);
         if (failResp?.status === 429) {
           const failData = (await failResp.json().catch(() => ({}))) as { error?: string };

@@ -1,4 +1,5 @@
 import {
+  sendEmailVerification,
   signInAnonymously,
   signInWithEmailAndPassword,
   signOut,
@@ -86,10 +87,32 @@ export interface FirebaseAdminIdentity {
   idToken: string;
 }
 
-export async function verifyCurrentUserAdmin(user: User | null): Promise<FirebaseAdminIdentity | null> {
-  if (!user || user.isAnonymous) return null;
+export class AdminAuthDiagnosticError extends Error {
+  stage: string;
+  code: string;
+  constructor(userMessage: string, stage: string, code = '') {
+    super(userMessage);
+    this.name = 'AdminAuthDiagnosticError';
+    this.stage = stage;
+    this.code = code;
+  }
+}
+
+interface ClientAdminCheckResult {
+  identity: FirebaseAdminIdentity | null;
+  stage: string;
+  code: string;
+}
+
+async function inspectCurrentUserAdmin(user: User | null): Promise<ClientAdminCheckResult> {
+  if (!user) return { identity: null, stage: 'no_firebase_user', code: '' };
+  if (user.isAnonymous) return { identity: null, stage: 'anonymous_user_rejected', code: '' };
   try {
     const tokenResult = await user.getIdTokenResult(true);
+    if (!user.emailVerified) {
+      return { identity: null, stage: 'client_email_unverified', code: 'email_not_verified' };
+    }
+
     const claims = tokenResult.claims as Record<string, unknown>;
     const hasAdminClaim =
       claims.admin === true ||
@@ -104,30 +127,50 @@ export async function verifyCurrentUserAdmin(user: User | null): Promise<Firebas
         : 'super_admin';
 
     if (!hasAdminClaim) {
-      // Fallback check against /admins/{uid} document
-      const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-      const data = adminSnap.data();
-      if (!adminSnap.exists() || data?.isActive !== true) {
-        return null;
+      // Fallback check against /admins/{uid} document (only permitted when email_verified == true in Firestore rules)
+      try {
+        const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+        if (!adminSnap.exists()) {
+          return { identity: null, stage: 'client_admin_doc_not_found', code: 'missing_doc' };
+        }
+        const data = adminSnap.data();
+        if (data?.isActive !== true) {
+          return { identity: null, stage: 'client_admin_doc_inactive', code: 'inactive_admin' };
+        }
+        if (data?.role === 'offer_admin' || data?.role === 'analyst' || data?.role === 'super_admin') {
+          role = data.role;
+        }
+      } catch (fsErr) {
+        const fsCode =
+          typeof fsErr === 'object' && fsErr !== null && 'code' in fsErr
+            ? String((fsErr as { code?: unknown }).code || '')
+            : 'firestore_read_failed';
+        return { identity: null, stage: 'client_firestore_admin_read_denied', code: fsCode };
       }
-      if (data?.role === 'offer_admin' || data?.role === 'analyst' || data?.role === 'super_admin') {
-        role = data.role;
-      }
-    }
-
-    if (!user.emailVerified && !hasAdminClaim) {
-      return null;
     }
 
     return {
-      uid: user.uid,
-      email: user.email || '',
-      role,
-      idToken: tokenResult.token,
+      identity: {
+        uid: user.uid,
+        email: user.email || '',
+        role,
+        idToken: tokenResult.token,
+      },
+      stage: hasAdminClaim ? 'ok_custom_claims' : 'ok_admin_doc',
+      code: '',
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : 'token_refresh_failed';
+    return { identity: null, stage: 'client_token_refresh_failed', code };
   }
+}
+
+export async function verifyCurrentUserAdmin(user: User | null): Promise<FirebaseAdminIdentity | null> {
+  const result = await inspectCurrentUserAdmin(user);
+  return result.identity;
 }
 
 function mapAdminAuthError(err: unknown): Error {
@@ -137,7 +180,11 @@ function mapAdminAuthError(err: unknown): Error {
       : '';
 
   if (code === 'auth/too-many-requests') {
-    return new Error('Too many failed sign-in attempts. Please wait a few minutes and try again.');
+    return new AdminAuthDiagnosticError(
+      'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+      'firebase_rate_limited',
+      code
+    );
   }
   if (
     code === 'auth/invalid-credential' ||
@@ -146,12 +193,24 @@ function mapAdminAuthError(err: unknown): Error {
     code === 'auth/invalid-email' ||
     code === 'auth/user-disabled'
   ) {
-    return new Error('Invalid email address or password.');
+    return new AdminAuthDiagnosticError(
+      'Invalid email address or password.',
+      'firebase_signin_failed',
+      code
+    );
   }
   if (code === 'auth/network-request-failed') {
-    return new Error('Unable to reach authentication service. Please check your connection and try again.');
+    return new AdminAuthDiagnosticError(
+      'Unable to reach authentication service. Please check your connection and try again.',
+      'firebase_network_error',
+      code
+    );
   }
-  return new Error('Invalid email address or password.');
+  return new AdminAuthDiagnosticError(
+    'Invalid email address or password.',
+    'firebase_signin_failed',
+    code || 'unknown'
+  );
 }
 
 export async function signInAdminWithFirebase(
@@ -160,15 +219,39 @@ export async function signInAdminWithFirebase(
 ): Promise<FirebaseAdminIdentity> {
   try {
     const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    const identity = await verifyCurrentUserAdmin(cred.user);
-    if (!identity) {
+    const check = await inspectCurrentUserAdmin(cred.user);
+    if (!check.identity) {
+      if (check.stage === 'client_email_unverified') {
+        await sendEmailVerification(cred.user).catch(() => {});
+        await signOut(auth);
+        throw new AdminAuthDiagnosticError(
+          'Please verify your email address first. Check your inbox (and Spam/Junk) for the verification link, click it, then sign in again.',
+          check.stage,
+          check.code
+        );
+      }
+      if (check.stage === 'client_firestore_admin_read_denied') {
+        await signOut(auth);
+        throw new AdminAuthDiagnosticError(
+          'Sign-in could not be verified yet. Please publish the security rules in Firebase Console and try again.',
+          check.stage,
+          check.code
+        );
+      }
       await signOut(auth);
-      throw new Error('Invalid email address or password.');
+      throw new AdminAuthDiagnosticError(
+        'Invalid email address or password.',
+        check.stage,
+        check.code
+      );
     }
-    return identity;
+    return check.identity;
   } catch (err) {
-    if (err instanceof Error && err.message === 'Invalid email address or password.') {
+    if (err instanceof AdminAuthDiagnosticError) {
       throw err;
+    }
+    if (err instanceof Error && err.message === 'Invalid email address or password.') {
+      throw new AdminAuthDiagnosticError('Invalid email address or password.', 'client_unknown', '');
     }
     throw mapAdminAuthError(err);
   }
@@ -310,24 +393,10 @@ export function subscribePublicPackages(
 // ----------------------------------------------------------------------------
 // Customer Writes (Bookings, Inquiries, Real-Time Support Chat, Reviews)
 // ----------------------------------------------------------------------------
-export async function syncBookingToFirestore(booking: BookingRecord): Promise<void> {
-  const conn = await testConnection();
-  if (!conn.firestoreReachable) return;
-  const bookingId = sanitizeId(booking.id || booking.bookingReference);
-  try {
-    await setDoc(doc(db, 'bookings', bookingId), {
-      ...booking,
-      id: bookingId,
-      adminNotes: '',
-      bookingStatus: 'pending',
-      paymentStatus: 'unpaid',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    // Do not fail customer booking if Firestore rules aren't published yet; log structured context
-    console.warn('[Firebase Booking Sync]', (err as Error).message);
-  }
+export async function syncBookingToFirestore(_booking: BookingRecord): Promise<void> {
+  // Bookings, prices, coupons, and scratch claims are validated and persisted
+  // exclusively by the trusted Express backend (Admin SDK) to prevent client tampering.
+  return;
 }
 
 export async function syncContactInquiryToFirestore(inquiry: SupportInquiryRecord): Promise<void> {
@@ -354,9 +423,6 @@ export async function syncContactInquiryToFirestore(inquiry: SupportInquiryRecor
   }
 }
 
-const SUPPORT_FIRST_MESSAGE_AUTO_ACK =
-  "Thanks for reaching out! We've received your message. Our team will reply as soon as possible.";
-
 export async function ensureCustomerChatAuth(): Promise<string | null> {
   if (auth.currentUser) {
     return auth.currentUser.uid;
@@ -381,6 +447,7 @@ export async function createOrResumeSupportConversationInFirestore(params: {
   const conn = await testConnection();
   if (!conn.firestoreReachable) return null;
   const ownerUid = await ensureCustomerChatAuth();
+  if (!ownerUid) return null;
   const convId = sanitizeId(params.conversationId);
   const convRef = doc(db, 'support_conversations', convId);
 
@@ -433,6 +500,7 @@ export async function sendSupportMessageToFirestore(params: {
   const conn = await testConnection();
   if (!conn.firestoreReachable) return;
   const ownerUid = await ensureCustomerChatAuth();
+  if (!ownerUid) return;
   const convId = sanitizeId(params.conversationId);
   const msgId = sanitizeId(params.messageId);
   const convRef = doc(db, 'support_conversations', convId);
@@ -442,12 +510,11 @@ export async function sendSupportMessageToFirestore(params: {
     const existingSnap = await getDoc(convRef);
     const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
     const prevUnread = Number(existingData?.unreadCount) || 0;
-    const alreadyAcked = Boolean(existingData?.ackSent);
 
     if (!existingSnap.exists()) {
       await setDoc(convRef, {
         id: convId,
-        ownerUid: ownerUid || null,
+        ownerUid,
         visitorKey: params.visitorKey,
         customerName: params.customerName,
         customerEmail: params.customerEmail || '',
@@ -458,7 +525,7 @@ export async function sendSupportMessageToFirestore(params: {
         lastSender: 'customer',
         unreadByAdmin: true,
         unreadCount: 1,
-        ackSent: true,
+        ackSent: false,
         customerTypingAt: null,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -470,17 +537,17 @@ export async function sendSupportMessageToFirestore(params: {
         unreadByAdmin: true,
         unreadCount: prevUnread + 1,
         status: existingData?.status === 'resolved' ? 'open' : (existingData?.status || 'open'),
-        ackSent: true,
         customerTypingAt: null,
-        ...(ownerUid ? { ownerUid } : {}),
         updatedAt: serverTimestamp(),
       });
     }
 
+    // Customers strictly write messages with sender: 'customer' and NEVER isAutoAck.
+    // Automatic acknowledgments are generated exclusively by the trusted Express backend.
     await setDoc(doc(db, 'support_conversations', convId, 'messages', msgId), {
       id: msgId,
       conversationId: convId,
-      ownerUid: ownerUid || null,
+      ownerUid,
       sender: 'customer',
       text: params.text.slice(0, 2000),
       visitorKey: params.visitorKey,
@@ -488,22 +555,6 @@ export async function sendSupportMessageToFirestore(params: {
       deliveredAt: nowIso,
       createdAt: serverTimestamp(),
     });
-
-    if (!alreadyAcked) {
-      const ackId = `${msgId}_ack`;
-      await setDoc(doc(db, 'support_conversations', convId, 'messages', ackId), {
-        id: ackId,
-        conversationId: convId,
-        ownerUid: ownerUid || null,
-        sender: 'agent',
-        text: SUPPORT_FIRST_MESSAGE_AUTO_ACK,
-        visitorKey: params.visitorKey,
-        status: 'delivered',
-        deliveredAt: nowIso,
-        isAutoAck: true,
-        createdAt: serverTimestamp(),
-      });
-    }
   } catch (err) {
     console.warn('[Firebase Support Chat]', (err as Error).message);
   }
@@ -517,7 +568,7 @@ export async function setSupportTypingInFirestore(
   const conn = await testConnection();
   if (!conn.firestoreReachable) return;
   const convId = sanitizeId(conversationId);
-  if (!convId || convId.length < 28) return;
+  if (!convId) return;
   try {
     await updateDoc(doc(db, 'support_conversations', convId), {
       ...(role === 'customer'
@@ -536,7 +587,7 @@ export async function markSupportMessagesSeenInFirestore(
   const conn = await testConnection();
   if (!conn.firestoreReachable) return;
   const convId = sanitizeId(conversationId);
-  if (!convId || convId.length < 28) return;
+  if (!convId) return;
 
   try {
     const targetSender = viewer === 'customer' ? 'agent' : 'customer';
@@ -582,13 +633,15 @@ export function subscribeSupportConversationHeader(
   onHeader: (header: Partial<SupportConversationRecord>) => void
 ): () => void {
   const convId = sanitizeId(conversationId);
-  if (!convId || convId.length < 28) return () => undefined;
+  if (!convId) return () => undefined;
 
   let disposed = false;
   let unsub: (() => void) | null = null;
 
-  void testConnection().then((conn) => {
+  void testConnection().then(async (conn) => {
     if (disposed || !conn.firestoreReachable) return;
+    const uid = await ensureCustomerChatAuth();
+    if (disposed || !uid) return;
     unsub = onSnapshot(
       doc(db, 'support_conversations', convId),
       (snap) => {
@@ -619,13 +672,15 @@ export function subscribeSupportConversationMessages(
   onMessages: (messages: SupportMessage[], status?: SupportInquiryStatus) => void
 ): () => void {
   const convId = sanitizeId(conversationId);
-  if (!convId || convId.length < 28) return () => undefined;
+  if (!convId) return () => undefined;
 
   let disposed = false;
   let unsubMsgs: (() => void) | null = null;
 
-  void testConnection().then((conn) => {
+  void testConnection().then(async (conn) => {
     if (disposed || !conn.firestoreReachable) return;
+    const uid = await ensureCustomerChatAuth();
+    if (disposed || !uid) return;
     const q = query(
       collection(db, 'support_conversations', convId, 'messages'),
       orderBy('createdAt', 'asc'),
@@ -679,12 +734,11 @@ export async function syncReviewToFirestore(review: CustomerReview): Promise<voi
       isFeatured: false,
       rating: review.rating,
       reviewText: review.reviewText,
-      bookingReference: review.bookingReference || null,
       packageId: review.packageId || null,
       packageName: review.packageName || null,
       travelDate: review.travelDate || null,
       travelerType: review.travelerType || null,
-      photoUrl: review.photoUrl || null,
+      photoUrl: review.photoUrl && !review.photoUrl.startsWith('data:') ? review.photoUrl : null,
       isVerifiedBooking: false,
       importedByAdmin: false,
       submittedAt: review.submittedAt || new Date().toISOString(),
@@ -1121,11 +1175,12 @@ export async function moderateReviewInFirestore(
   patch: { status?: CustomerReviewStatus; isFeatured?: boolean; isVerifiedBooking?: boolean }
 ): Promise<void> {
   const cleanId = sanitizeId(review.id);
+  const { bookingReference, ...publicReviewFields } = review;
   try {
     await setDoc(
       doc(db, 'reviews', cleanId),
       {
-        ...review,
+        ...publicReviewFields,
         id: cleanId,
         status: patch.status ?? review.status,
         isFeatured: patch.isFeatured !== undefined ? patch.isFeatured : review.isFeatured,
@@ -1135,6 +1190,13 @@ export async function moderateReviewInFirestore(
       },
       { merge: true }
     );
+    if (bookingReference) {
+      await setDoc(
+        doc(db, 'review_verifications', cleanId),
+        { reviewId: cleanId, bookingReference, updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+    }
     await logAdminActivity({
       action: 'moderate_review',
       targetCollection: 'reviews',
@@ -1327,10 +1389,18 @@ export async function seedFirestoreDefaultsNonDestructive(existingData?: {
   }
   for (const rev of existingData?.reviews || []) {
     const id = sanitizeId(rev.id);
+    const { bookingReference, ...publicRev } = rev;
     const refDoc = doc(db, 'reviews', id);
     if (!(await getDoc(refDoc)).exists()) {
-      await setDoc(refDoc, { ...rev, id });
+      await setDoc(refDoc, { ...publicRev, id });
       createdCount += 1;
+    }
+    if (bookingReference) {
+      await setDoc(
+        doc(db, 'review_verifications', id),
+        { reviewId: id, bookingReference, updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
     }
   }
 

@@ -299,10 +299,58 @@ async function main() {
   }
   console.log('✓ Verified scratch reward tiers');
 
-  // 9. Safely migrate existing local .data/offers-store.json records if present (never overwriting)
+  // 9. Safely migrate ALL existing local .data/offers-store.json records (never overwriting)
   const localStorePath = path.resolve(process.cwd(), '.data', 'offers-store.json');
   if (fs.existsSync(localStorePath)) {
     const localStore = JSON.parse(fs.readFileSync(localStorePath, 'utf-8')) as Record<string, unknown>;
+
+    // Local offers (preserve custom admin offers)
+    const localOffers = Array.isArray(localStore.offers) ? localStore.offers : [];
+    for (const o of localOffers as Array<Record<string, unknown>>) {
+      const id = sanitizeId(String(o.id || o.slug || ''));
+      const ref = db.collection('offers').doc(id);
+      if (!(await ref.get()).exists) {
+        await ref.set({ ...o, id, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
+        writtenCount += 1;
+      }
+    }
+
+    // Local scratch rewards (preserve weights/usage)
+    const localRewards = Array.isArray(localStore.scratchRewards) ? localStore.scratchRewards : [];
+    for (const r of localRewards as Array<Record<string, unknown>>) {
+      const id = sanitizeId(String(r.id || ''));
+      const ref = db.collection('scratch_rewards').doc(id);
+      if (!(await ref.get()).exists) {
+        await ref.set({ ...r, id, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
+        writtenCount += 1;
+      }
+    }
+
+    // Local scratch claims
+    const scratchClaims = Array.isArray(localStore.scratchClaims) ? localStore.scratchClaims : [];
+    for (const c of scratchClaims as Array<Record<string, unknown>>) {
+      const id = sanitizeId(String(c.id || ''));
+      const ref = db.collection('scratch_claims').doc(id);
+      if (!(await ref.get()).exists) {
+        await ref.set({ ...c, id, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
+        writtenCount += 1;
+      }
+    }
+
+    // Local gallery items
+    const localGallery = Array.isArray(localStore.galleryItems) ? localStore.galleryItems : [];
+    for (const g of localGallery as Array<Record<string, unknown>>) {
+      const id = sanitizeId(String(g.id || ''));
+      const srcStr = String(g.src || '');
+      if (srcStr.startsWith('data:')) continue; // Never migrate Base64 files
+      const ref = db.collection('gallery').doc(id);
+      if (!(await ref.get()).exists) {
+        await ref.set({ ...g, id, isPublished: g.isPublished !== false, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
+        writtenCount += 1;
+      }
+    }
+
+    // Local bookings
     const bookings = Array.isArray(localStore.bookings) ? localStore.bookings : [];
     for (const b of bookings as Array<Record<string, unknown>>) {
       const id = sanitizeId(String(b.id || b.bookingReference || ''));
@@ -312,26 +360,109 @@ async function main() {
         writtenCount += 1;
       }
     }
-    const reviews = Array.isArray(localStore.reviews) ? localStore.reviews : [];
-    for (const r of reviews as Array<Record<string, unknown>>) {
-      const id = sanitizeId(String(r.id || ''));
-      const ref = db.collection('reviews').doc(id);
+
+    // Local payment records
+    const paymentRecords = Array.isArray(localStore.paymentRecords) ? localStore.paymentRecords : [];
+    for (const p of paymentRecords as Array<Record<string, unknown>>) {
+      const id = sanitizeId(String(p.id || ''));
+      const ref = db.collection('payment_records').doc(id);
       if (!(await ref.get()).exists) {
-        await ref.set({ ...r, id }, { merge: true });
+        await ref.set({ ...p, id, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
         writtenCount += 1;
       }
     }
+
+    // Local reviews (strip private bookingReference/clientRequestId from public /reviews doc)
+    const reviews = Array.isArray(localStore.reviews) ? localStore.reviews : [];
+    for (const r of reviews as Array<Record<string, unknown>>) {
+      const id = sanitizeId(String(r.id || ''));
+      const { bookingReference, clientRequestId, ...publicReview } = r;
+      const photoUrl = typeof r.photoUrl === 'string' && r.photoUrl.startsWith('data:') ? null : (r.photoUrl ?? null);
+      const ref = db.collection('reviews').doc(id);
+      if (!(await ref.get()).exists) {
+        await ref.set({ ...publicReview, id, photoUrl, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
+        writtenCount += 1;
+      }
+      if (bookingReference || clientRequestId) {
+        await db.collection('review_verifications').doc(id).set(
+          {
+            reviewId: id,
+            ...(bookingReference ? { bookingReference } : {}),
+            ...(clientRequestId ? { clientRequestId } : {}),
+            migratedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    }
+
+    // Local contact/support inquiries
     const inquiries = Array.isArray(localStore.supportInquiries) ? localStore.supportInquiries : [];
     for (const inq of inquiries as Array<Record<string, unknown>>) {
       const id = sanitizeId(String(inq.id || ''));
       const ref = db.collection('contact_inquiries').doc(id);
       if (!(await ref.get()).exists) {
-        await ref.set({ ...inq, id }, { merge: true });
+        await ref.set({ ...inq, id, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
         writtenCount += 1;
       }
     }
+
+    // Local support conversations + nested messages subcollection
+    const conversations = Array.isArray(localStore.supportConversations)
+      ? localStore.supportConversations
+      : [];
+    let migratedMsgCount = 0;
+    for (const conv of conversations as Array<Record<string, unknown>>) {
+      const convId = sanitizeId(String(conv.id || ''));
+      const { messages, ...header } = conv;
+      const convRef = db.collection('support_conversations').doc(convId);
+      if (!(await convRef.get()).exists) {
+        await convRef.set(
+          {
+            ...header,
+            id: convId,
+            ownerUid: typeof header.ownerUid === 'string' && header.ownerUid ? header.ownerUid : 'migrated_legacy',
+            migratedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        writtenCount += 1;
+      }
+      if (Array.isArray(messages)) {
+        for (const msg of messages as Array<Record<string, unknown>>) {
+          const msgId = sanitizeId(String(msg.id || ''));
+          const msgRef = convRef.collection('messages').doc(msgId);
+          if (!(await msgRef.get()).exists) {
+            await msgRef.set(
+              {
+                ...msg,
+                id: msgId,
+                conversationId: convId,
+                createdAt: msg.createdAt || msg.timestamp || nowIso,
+                migratedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+            migratedMsgCount += 1;
+            writtenCount += 1;
+          }
+        }
+      }
+    }
+
+    // Local notifications
+    const notifications = Array.isArray(localStore.notifications) ? localStore.notifications : [];
+    for (const n of notifications as Array<Record<string, unknown>>) {
+      const id = sanitizeId(String(n.id || ''));
+      const ref = db.collection('notifications').doc(id);
+      if (!(await ref.get()).exists) {
+        await ref.set({ ...n, id, migratedAt: FieldValue.serverTimestamp() }, { merge: true });
+        writtenCount += 1;
+      }
+    }
+
     console.log(
-      `✓ Migrated existing local store records (bookings: ${bookings.length}, reviews: ${reviews.length}, inquiries: ${inquiries.length})`
+      `✓ Migrated local store records (offers: ${localOffers.length}, scratchRewards: ${localRewards.length}, scratchClaims: ${scratchClaims.length}, gallery: ${localGallery.length}, bookings: ${bookings.length}, payments: ${paymentRecords.length}, reviews: ${reviews.length}, inquiries: ${inquiries.length}, conversations: ${conversations.length}, messages: ${migratedMsgCount}, notifications: ${notifications.length})`
     );
   }
 
