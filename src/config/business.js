@@ -21,7 +21,7 @@ export const BUSINESS_CONFIG = {
   brandName: 'Dubai Desert Safari Tours',
   shortBrandName: 'Dubai Desert Safari',
   tagline: 'Luxury Dunes & Arabian Adventures',
-  websiteUrl: 'https://dubaidesertsafaritours.com',
+  websiteUrl: '',
 
   // Official WhatsApp number (include country code without '+' or spaces for wa.me links)
   whatsappNumber: '971563397010',

@@ -2,6 +2,7 @@ import { CONTACT_CONFIG, ContactConfig } from '../config/contact-config';
 import { HERO_MEDIA } from '../config/image-config';
 import { SAFARI_PACKAGES, SafariPackage, calculatePackagePricing } from '../config/package-data';
 import { GENERAL_FAQS } from '../config/website-config';
+import { getRuntimeSiteUrl } from '../lib/site-url';
 
 export interface RouteSeoOverride {
   path: string;
@@ -31,7 +32,7 @@ export interface RouteSeoMeta {
 function buildOrganizationAndLocalBusinessSchema(
   settings: ContactConfig & { logoUrl?: string }
 ) {
-  const siteUrl = settings.websiteUrl || CONTACT_CONFIG.websiteUrl;
+  const siteUrl = getRuntimeSiteUrl(settings.websiteUrl || CONTACT_CONFIG.websiteUrl);
   const logoAbs =
     settings.logoUrl && settings.logoUrl.startsWith('http')
       ? settings.logoUrl
@@ -276,7 +277,7 @@ export function getRouteSeoMeta(pathname: string, options?: RouteSeoOptions): Ro
       ...(options?.settings?.socialLinks || {}),
     },
   };
-  const siteUrl = mergedSettings.websiteUrl || CONTACT_CONFIG.websiteUrl;
+  const siteUrl = getRuntimeSiteUrl(mergedSettings.websiteUrl || CONTACT_CONFIG.websiteUrl);
 
   const packages = options?.packages && options.packages.length > 0 ? options.packages : SAFARI_PACKAGES;
   const faqs = options?.faqs && options.faqs.length > 0 ? options.faqs : GENERAL_FAQS;

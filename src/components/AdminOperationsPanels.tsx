@@ -66,7 +66,7 @@ import { formatDubaiDateTimeLabel, getDubaiDateIso } from '../lib/dubai-time';
 import { CustomSelect } from './CustomSelect';
 import { downloadCsvFile, downloadExcelFile } from '../utils/csv-export';
 import { WhatsAppIcon } from './WhatsAppIcon';
-import { subscribeSupportConversationMessages } from '../services/firebase-service';
+import { subscribeAdminSupportMessages } from '../services/supabase-service';
 
 export interface AdminBookingStats {
   totalBookings: number;
@@ -1443,7 +1443,7 @@ export function AdminLiveChatPanel({
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
   const [togglingOnline, setTogglingOnline] = useState(false);
-  const [firestoreMessages, setFirestoreMessages] = useState<SupportMessage[]>([]);
+  const [liveMessages, setLiveMessages] = useState<SupportMessage[]>([]);
   const [, setTick] = useState(0);
 
   // Periodically refresh typing indicator expiration
@@ -1468,15 +1468,15 @@ export function AdminLiveChatPanel({
     [conversations, selectedConvId]
   );
 
-  // Subscribe to Firestore subcollection if active
+  // Subscribe to Supabase Realtime support_messages when active
   useEffect(() => {
     if (!selectedConvId) {
-      setFirestoreMessages([]);
+      setLiveMessages([]);
       return;
     }
-    return subscribeSupportConversationMessages(selectedConvId, (msgs) => {
+    return subscribeAdminSupportMessages(selectedConvId, (msgs) => {
       if (msgs.length > 0) {
-        setFirestoreMessages(msgs);
+        setLiveMessages(msgs);
       }
     });
   }, [selectedConvId]);
@@ -1527,11 +1527,11 @@ export function AdminLiveChatPanel({
   const displayedMessages = useMemo(() => {
     if (!activeConv) return [];
     const base = activeConv.messages && activeConv.messages.length > 0 ? activeConv.messages : [];
-    if (firestoreMessages.length > base.length) {
-      return firestoreMessages;
+    if (liveMessages.length > base.length) {
+      return liveMessages;
     }
     return base;
-  }, [activeConv, firestoreMessages]);
+  }, [activeConv, liveMessages]);
 
   const statusPillClass = (status: SupportChatStatus) => {
     if (status === 'resolved') return 'border-[#116B3C]/35 bg-[#116B3C]/10 text-[#116B3C]';
@@ -1929,7 +1929,7 @@ export function AdminSupportInboxPanel({
       setLiveMessages([]);
       return;
     }
-    return subscribeSupportConversationMessages(selectedConvId, (msgs) => {
+    return subscribeAdminSupportMessages(selectedConvId, (msgs) => {
       setLiveMessages(msgs);
     });
   }, [viewMode, selectedConvId]);
@@ -2119,7 +2119,7 @@ export function AdminSupportInboxPanel({
           <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[#E5DAC8] divide-y divide-[#E5DAC8] max-h-[520px] overflow-y-auto">
             {supportConversations.length === 0 ? (
               <div className="p-8 text-center text-xs text-[#5D554B]">
-                No real-time Firestore support conversations yet. When visitors message on /support, threads appear here live.
+                No real-time support conversations yet. When visitors message on /support, threads appear here live.
               </div>
             ) : (
               supportConversations.map((conv) => (
@@ -3387,23 +3387,21 @@ export function AdminRevenueReportsPanel({
 export function AdminWebsiteSettingsPanel({
   settings,
   onSaveSettings,
-  firebaseStatus,
-  onTestFirebase,
-  onSyncFirestoreDefaults,
-  syncingFirestore = false,
+  databaseStatus,
+  onTestDatabase,
+  onSyncDefaults,
+  syncingDefaults = false,
 }: {
   settings: SiteSettings | null;
   onSaveSettings: (patch: Partial<SiteSettings>) => Promise<void>;
-  firebaseStatus?: {
-    projectId: string;
-    firestoreReachable: boolean;
-    firestoreCode: string | null;
-    firestoreMessage?: string | null;
-    hasServerServiceAccount?: boolean;
+  databaseStatus?: {
+    connected: boolean;
+    storageMode: string;
+    message?: string | null;
   };
-  onTestFirebase?: () => Promise<void>;
-  onSyncFirestoreDefaults?: () => Promise<void>;
-  syncingFirestore?: boolean;
+  onTestDatabase?: () => Promise<void>;
+  onSyncDefaults?: () => Promise<void>;
+  syncingDefaults?: boolean;
 }) {
   const [draft, setDraft] = useState<Partial<SiteSettings>>({});
   const [saving, setSaving] = useState(false);
@@ -3707,7 +3705,7 @@ export function AdminWebsiteSettingsPanel({
       </div>
 
       {/* Cloud Sync & Backup Verification */}
-      {firebaseStatus && (
+      {databaseStatus && (
         <div className="rounded-xl border border-[#D2C0A4] bg-white p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DAC8] pb-3">
             <div>
@@ -3716,30 +3714,30 @@ export function AdminWebsiteSettingsPanel({
                 <span>Cloud Sync Status</span>
               </h3>
               <p className="text-xs text-[#5D554B]">
-                Check live cloud data connectivity and safely sync missing default records without overwriting existing entries.
+                Check live Supabase connectivity and safely initialize missing default records without overwriting existing entries.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {onTestFirebase && (
+              {onTestDatabase && (
                 <button
                   type="button"
-                  onClick={() => void onTestFirebase()}
+                  onClick={() => void onTestDatabase()}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3.5 py-2 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Check Connection</span>
                 </button>
               )}
-              {onSyncFirestoreDefaults && (
+              {onSyncDefaults && (
                 <button
                   type="button"
-                  disabled={syncingFirestore}
-                  onClick={() => void onSyncFirestoreDefaults()}
+                  disabled={syncingDefaults}
+                  onClick={() => void onSyncDefaults()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#141210] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B8531E] cursor-pointer disabled:opacity-60"
                 >
                   <Database className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {syncingFirestore ? 'Syncing Records…' : 'Sync Default Records'}
+                    {syncingDefaults ? 'Syncing Records…' : 'Sync Default Records'}
                   </span>
                 </button>
               )}
@@ -3751,11 +3749,11 @@ export function AdminWebsiteSettingsPanel({
               <p className="font-semibold text-[#5D554B]">Cloud Database</p>
               <p
                 className={`mt-1 font-semibold ${
-                  firebaseStatus.firestoreReachable ? 'text-[#116B3C]' : 'text-[#92400E]'
+                  databaseStatus.connected ? 'text-[#116B3C]' : 'text-[#92400E]'
                 }`}
               >
-                {firebaseStatus.firestoreReachable
-                  ? 'Connected'
+                {databaseStatus.connected
+                  ? 'Connected (Supabase)'
                   : 'Standby (Local storage active)'}
               </p>
             </div>

@@ -13,20 +13,13 @@
     "build": "vite build && npm run build:server",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server server.js",
-    "lint": "tsc --noEmit",
-    "firebase:init": "tsx scripts/init-firestore.ts",
-    "firebase:init:dry-run": "tsx scripts/init-firestore.ts --dry-run",
-    "firebase:create-admin": "node scripts/setup-first-admin.mjs",
-    "supabase:migrate": "tsx scripts/migrate-firebase-to-supabase.ts",
-    "supabase:migrate:dry-run": "tsx scripts/migrate-firebase-to-supabase.ts --dry-run"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "express": "^4.21.2",
-    "firebase": "^13.5.1",
-    "firebase-admin": "^14.7.0",
     "gsap": "^3.15.1",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",

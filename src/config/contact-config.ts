@@ -4,6 +4,7 @@ import {
   getCleanWhatsAppNumber,
   type BusinessSocialLinks,
 } from './business.js';
+import { getRuntimeSiteUrl } from '../lib/site-url';
 
 export interface ContactConfig {
   brandName: string;
@@ -37,7 +38,7 @@ export const CONTACT_CONFIG: ContactConfig = {
   businessName: BUSINESS_CONFIG.businessName,
   shortBrandName: BUSINESS_CONFIG.shortBrandName,
   tagline: BUSINESS_CONFIG.tagline,
-  websiteUrl: BUSINESS_CONFIG.websiteUrl,
+  websiteUrl: getRuntimeSiteUrl(BUSINESS_CONFIG.websiteUrl),
   whatsappNumber: getCleanWhatsAppNumber(BUSINESS_CONFIG.whatsappNumber),
   whatsappDisplay: BUSINESS_CONFIG.whatsappDisplay,
   whatsappDefaultMessage: BUSINESS_CONFIG.whatsappDefaultMessage,

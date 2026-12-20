@@ -7,22 +7,7 @@ import { CONTACT_CONFIG } from '../config/contact-config.ts';
 import { SAFARI_PACKAGES, SHARED_ADD_ONS, SafariPackage, calculatePackagePricing } from '../config/package-data.ts';
 import { GALLERY_LIST } from '../config/image-config.ts';
 import { CONFIGURED_OFFERS } from '../config/website-config.ts';
-import type { Firestore } from 'firebase-admin/firestore';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import {
-  getFirebaseAdminFirestore,
-  getFirebaseProjectId,
-  hasFirebaseServiceCredentials,
-  verifyFirebaseAdminToken,
-  verifyFirebaseAdminTokenDetailed,
-} from './firebase-admin.ts';
-import {
-  commitFirestoreBatchOps,
-  computeStoreFirestoreDiff,
-  FirestorePersistenceError,
-  hydrateStoreFromFirestore,
-  type FirestoreSyncStoreState,
-} from './firestore-store.ts';
 import {
   getSupabaseAdminClient,
   hasSupabaseServerCredentials,
@@ -33,6 +18,7 @@ import {
   computeStoreSupabaseDiff,
   hydrateStoreFromSupabase,
   SupabasePersistenceError,
+  type SyncStoreState,
 } from './supabase-store.ts';
 import { durationToMs, getDubaiDateIso, parseDubaiTimestampMs } from '../lib/dubai-time.ts';
 import {
@@ -146,7 +132,7 @@ interface AuthenticatedAdmin {
   id: string;
   email: string;
   role: 'super_admin' | 'offer_admin' | 'analyst';
-  authMode: 'supabase' | 'firebase' | 'local';
+  authMode: 'supabase' | 'local';
 }
 
 declare global {
@@ -181,7 +167,9 @@ const VALID_DISCOUNT_TYPES: OfferDiscountType[] = [
 const VALID_COUNTDOWN_MODES: OfferCountdownMode[] = ['fixed_deadline', 'evergreen_visitor'];
 const VALID_DURATION_UNITS: OfferDurationUnit[] = ['seconds', 'minutes', 'hours', 'days'];
 
-const STORE_FILE = path.resolve(process.cwd(), '.data', 'offers-store.json');
+const STORE_FILE = process.env.VERCEL
+  ? path.resolve('/tmp', '.data', 'offers-store.json')
+  : path.resolve(process.cwd(), '.data', 'offers-store.json');
 
 function getSessionSecret(): string {
   const envSecret = process.env.ADMIN_SESSION_SECRET?.trim();
@@ -195,17 +183,17 @@ function getSessionSecret(): string {
 }
 
 
-// Unified persistence engine state: Supabase primary when configured, Firebase Firestore fallback/backup until migration verified.
-let storageMode: 'supabase' | 'firestore' | 'local_fallback' = 'local_fallback';
+// Unified persistence engine state: Supabase PostgreSQL primary (local JSON fallback only when unconfigured in dev).
+let storageMode: 'supabase' | 'local_fallback' = 'local_fallback';
 let supabaseAdminInstance: SupabaseClient | null = null;
-let firestoreDbInstance: Firestore | null = null;
 let committedStore: LocalOffersStore | null = null;
 let pendingStore: LocalOffersStore | null = null;
 let inStoreLock = false;
 let pendingBroadcast = false;
 let lastHydratedAt: string | null = null;
+let initPromise: Promise<{ storageMode: 'supabase' | 'local_fallback'; lastHydratedAt: string | null }> | null = null;
 
-// Mutex queue for atomic store mutations (Supabase upsert/delete, Firestore WriteBatch, or local JSON file)
+// Mutex queue for atomic store mutations (Supabase upsert/delete or local JSON file)
 let storeQueue: Promise<unknown> = Promise.resolve();
 
 // SSE subscribers for instant public website updates
@@ -223,7 +211,7 @@ function emitOffersUpdatedEvent() {
 }
 
 function broadcastOffersUpdated() {
-  if (inStoreLock && (storageMode === 'supabase' || storageMode === 'firestore')) {
+  if (inStoreLock && storageMode === 'supabase') {
     pendingBroadcast = true;
     return;
   }
@@ -233,7 +221,7 @@ function broadcastOffersUpdated() {
 function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = async (): Promise<T> => {
     inStoreLock = true;
-    const isRemote = storageMode === 'supabase' || storageMode === 'firestore';
+    const isRemote = storageMode === 'supabase';
     const prevSnapshot =
       isRemote && committedStore
         ? (structuredClone(committedStore) as LocalOffersStore)
@@ -244,8 +232,8 @@ function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
       const result = await fn();
       if (storageMode === 'supabase' && supabaseAdminInstance && pendingStore) {
         const ops = computeStoreSupabaseDiff(
-          prevSnapshot as unknown as FirestoreSyncStoreState,
-          pendingStore as unknown as FirestoreSyncStoreState,
+          prevSnapshot as unknown as SyncStoreState,
+          pendingStore as unknown as SyncStoreState,
           aggregateCustomersFromBookings
         );
         try {
@@ -262,29 +250,6 @@ function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
             `[SupabasePersistError] code=${code} tables=${ops.length} (state rolled back; client notified)`
           );
           throw new SupabasePersistenceError();
-        }
-        committedStore = pendingStore;
-        pendingStore = null;
-      } else if (storageMode === 'firestore' && firestoreDbInstance && pendingStore) {
-        const ops = computeStoreFirestoreDiff(
-          prevSnapshot as unknown as FirestoreSyncStoreState,
-          pendingStore as unknown as FirestoreSyncStoreState,
-          aggregateCustomersFromBookings
-        );
-        try {
-          await commitFirestoreBatchOps(firestoreDbInstance, ops);
-        } catch (err) {
-          committedStore = prevSnapshot;
-          pendingStore = null;
-          pendingBroadcast = false;
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err
-              ? String((err as { code?: unknown }).code || '')
-              : 'commit_failed';
-          console.error(
-            `[FirestorePersistError] code=${code} ops=${ops.length} (state rolled back; client notified)`
-          );
-          throw new FirestorePersistenceError();
         }
         committedStore = pendingStore;
         pendingStore = null;
@@ -560,91 +525,65 @@ function readLocalFallbackFile(): LocalOffersStore {
   }
 }
 
-export async function initializePersistenceStore(): Promise<{
-  storageMode: 'supabase' | 'firestore' | 'local_fallback';
+export async function initializePersistenceStore(forceRefresh = false): Promise<{
+  storageMode: 'supabase' | 'local_fallback';
   lastHydratedAt: string | null;
 }> {
-  const sb = getSupabaseAdminClient();
-  if (sb) {
-    const defaults = buildDefaultStore();
-    try {
-      const hydrated = await hydrateStoreFromSupabase(
-        sb,
-        defaults as unknown as FirestoreSyncStoreState
-      );
-      supabaseAdminInstance = sb;
-      firestoreDbInstance = null;
-      storageMode = 'supabase';
-      committedStore = {
-        ...(hydrated as unknown as LocalOffersStore),
-        adminCredential: null,
-      };
-      pendingStore = null;
-      lastHydratedAt = new Date().toISOString();
-      console.log(
-        `[Persistence] Supabase PostgreSQL is active as primary database (offers=${committedStore.offers.length}, bookings=${committedStore.bookings.length}, reviews=${committedStore.reviews.length}, inquiries=${committedStore.supportInquiries.length}, chats=${committedStore.supportConversations.length}).`
-      );
-      return { storageMode, lastHydratedAt };
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : 'hydrate_failed';
-      console.error(
-        `[Persistence] Failed to initialize Supabase primary store (code=${code}). Refusing silent local fallback.`
-      );
-      throw err;
-    }
+  if (!forceRefresh && initPromise) {
+    return initPromise;
   }
 
-  const fsDb = getFirebaseAdminFirestore();
-  if (fsDb) {
-    const defaults = buildDefaultStore();
-    try {
-      const hydrated = await hydrateStoreFromFirestore(
-        fsDb,
-        defaults as unknown as FirestoreSyncStoreState
-      );
-      supabaseAdminInstance = null;
-      firestoreDbInstance = fsDb;
-      storageMode = 'firestore';
-      committedStore = {
-        ...(hydrated as unknown as LocalOffersStore),
-        adminCredential: null,
-      };
-      pendingStore = null;
-      lastHydratedAt = new Date().toISOString();
-      console.log(
-        `[Persistence] Cloud Firestore is active as primary database (offers=${committedStore.offers.length}, bookings=${committedStore.bookings.length}, reviews=${committedStore.reviews.length}, inquiries=${committedStore.supportInquiries.length}, chats=${committedStore.supportConversations.length}).`
-      );
-      return { storageMode, lastHydratedAt };
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : 'hydrate_failed';
-      console.error(
-        `[Persistence] Failed to initialize Cloud Firestore primary store (code=${code}). Refusing silent local fallback.`
-      );
-      throw err;
+  initPromise = (async () => {
+    const sb = getSupabaseAdminClient();
+    if (sb) {
+      const defaults = buildDefaultStore();
+      try {
+        const hydrated = await hydrateStoreFromSupabase(
+          sb,
+          defaults as unknown as SyncStoreState
+        );
+        supabaseAdminInstance = sb;
+        storageMode = 'supabase';
+        committedStore = {
+          ...(hydrated as unknown as LocalOffersStore),
+          adminCredential: null,
+        };
+        pendingStore = null;
+        lastHydratedAt = new Date().toISOString();
+        console.log(
+          `[Persistence] Supabase PostgreSQL is active as primary database (offers=${committedStore.offers.length}, bookings=${committedStore.bookings.length}, reviews=${committedStore.reviews.length}, inquiries=${committedStore.supportInquiries.length}, chats=${committedStore.supportConversations.length}).`
+        );
+        return { storageMode, lastHydratedAt };
+      } catch (err) {
+        initPromise = null;
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : 'hydrate_failed';
+        console.error(
+          `[Persistence] Failed to initialize Supabase primary store (code=${code}). Refusing silent local fallback.`
+        );
+        throw err;
+      }
     }
-  }
 
-  supabaseAdminInstance = null;
-  firestoreDbInstance = null;
-  storageMode = 'local_fallback';
-  committedStore = null;
-  pendingStore = null;
-  lastHydratedAt = null;
-  console.warn(
-    '[Persistence] Running in local JSON fallback mode (no Supabase or Firebase Admin credentials configured).'
-  );
-  readLocalFallbackFile();
-  return { storageMode, lastHydratedAt };
+    supabaseAdminInstance = null;
+    storageMode = 'local_fallback';
+    committedStore = null;
+    pendingStore = null;
+    lastHydratedAt = null;
+    console.warn(
+      '[Persistence] Running in local JSON fallback mode (no Supabase server credentials configured).'
+    );
+    readLocalFallbackFile();
+    return { storageMode, lastHydratedAt };
+  })();
+
+  return initPromise;
 }
 
 function readLocalStore(): LocalOffersStore {
-  if ((storageMode === 'supabase' || storageMode === 'firestore') && committedStore) {
+  if (storageMode === 'supabase' && committedStore) {
     const source = inStoreLock && pendingStore ? pendingStore : committedStore;
     return structuredClone(source) as LocalOffersStore;
   }
@@ -652,7 +591,7 @@ function readLocalStore(): LocalOffersStore {
 }
 
 function writeLocalStore(store: LocalOffersStore) {
-  if (storageMode === 'supabase' || storageMode === 'firestore') {
+  if (storageMode === 'supabase') {
     pendingStore = structuredClone(store) as LocalOffersStore;
     return;
   }
@@ -1048,7 +987,7 @@ function validateOfferPayload(raw: Record<string, unknown>, existing?: DynamicOf
 }
 
 // ============================================================================
-// Firebase / Local Data Operations
+// Supabase / Local Data Operations
 // ============================================================================
 
 async function fetchAllOffersFromDataSource(): Promise<DynamicOffer[]> {
@@ -2645,7 +2584,7 @@ export function clearAdminAuthRateLimit(clientIp: string, email?: string): void 
 }
 
 export function resolveErrorHttpStatus(err: unknown, fallback: number): number {
-  if (err instanceof SupabasePersistenceError || err instanceof FirestorePersistenceError) {
+  if (err instanceof SupabasePersistenceError) {
     return err.statusCode;
   }
   const code = (err as { statusCode?: unknown } | null)?.statusCode;
@@ -2662,7 +2601,7 @@ export function sanitizeServerErrorMessage(err: unknown, fallback: string): stri
     return fallback;
   }
   const sensitivePattern =
-    /(supabase|firebase|firestore|permission[-_\s]?denied|unauthenticated|credential|service[_\s]?(account|role)|projectid|dubai-desert-safari|auth\/|enoent|eacces|econn|stack|syntaxerror|typeerror|referenceerror|sqlite|postgres|admin_passcode|token|secret|node_modules|\/app\/)/i;
+    /(supabase|permission[-_\s]?denied|unauthenticated|credential|service[_\s]?(account|role)|auth\/|enoent|eacces|econn|stack|syntaxerror|typeerror|referenceerror|sqlite|postgres|admin_passcode|token|secret|node_modules|\/app\/)/i;
   if (sensitivePattern.test(trimmed)) {
     return fallback;
   }
@@ -2671,8 +2610,9 @@ export function sanitizeServerErrorMessage(err: unknown, fallback: string): stri
 
 export function getAdminAuthStatus() {
   return {
-    available: true,
-    mode: hasSupabaseServerCredentials() ? ('supabase' as const) : ('firebase' as const),
+    available: hasSupabaseServerCredentials() || Boolean(process.env.ADMIN_PASSCODE?.trim()),
+    mode: hasSupabaseServerCredentials() ? ('supabase' as const) : ('local' as const),
+    supabaseConfigured: hasSupabaseServerCredentials(),
     needsFirstRunSetup: false,
   };
 }
@@ -2723,17 +2663,6 @@ export async function authenticateAdminRequest(
         authMode: 'supabase',
       };
     }
-  }
-
-  // 2. Transitional/Backup: Verify Firebase ID token & custom claims
-  const fbAdmin = await verifyFirebaseAdminToken(token);
-  if (fbAdmin) {
-    return {
-      id: fbAdmin.uid,
-      email: fbAdmin.email,
-      role: fbAdmin.role,
-      authMode: 'firebase',
-    };
   }
 
   // 2. Optional local HMAC token when ADMIN_PASSCODE env var is configured
@@ -2884,16 +2813,15 @@ export function registerOfferApiRoutes(app: import('express').Express) {
   });
 
   const ALLOWED_CLIENT_AUTH_STAGES = new Set([
-    'firebase_signin_failed',
-    'firebase_rate_limited',
-    'firebase_network_error',
+    'supabase_signin_failed',
+    'supabase_rate_limited',
+    'supabase_network_error',
     'client_email_unverified',
     'client_admin_doc_not_found',
     'client_admin_doc_inactive',
-    'client_firestore_admin_read_denied',
     'client_token_refresh_failed',
     'anonymous_user_rejected',
-    'no_firebase_user',
+    'no_supabase_user',
     'client_unknown',
   ]);
 
@@ -2919,8 +2847,6 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     email?: string;
     uid?: string;
     emailVerified?: boolean;
-    hasCustomClaim?: boolean;
-    hasServiceCredentials?: boolean;
     role?: string;
   }) => {
     const safeCode = payload.code && /^[a-zA-Z0-9/_-]{1,64}$/.test(payload.code) ? payload.code : undefined;
@@ -2932,15 +2858,11 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       email: maskEmailHint(payload.email || ''),
       ...(payload.uid ? { uid: maskUid(payload.uid) } : {}),
       ...(typeof payload.emailVerified === 'boolean' ? { emailVerified: payload.emailVerified } : {}),
-      ...(typeof payload.hasCustomClaim === 'boolean' ? { hasCustomClaim: payload.hasCustomClaim } : {}),
-      ...(typeof payload.hasServiceCredentials === 'boolean'
-        ? { hasServiceCredentials: payload.hasServiceCredentials }
-        : {}),
       ...(payload.role ? { role: payload.role } : {}),
     });
     const expectedStages = new Set([
-      'session_verified',
-      'firebase_signin_failed',
+      'session_verified_supabase',
+      'supabase_signin_failed',
       'client_email_unverified',
       'email_unverified',
     ]);
@@ -3030,26 +2952,6 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       }
     }
 
-    const detailed = await verifyFirebaseAdminTokenDetailed(token);
-    if (detailed.admin) {
-      clearAdminAuthRateLimit(clientIp, detailed.admin.email || emailHint);
-      logAdminAuthDiagnostic({
-        source: 'server',
-        stage: 'session_verified',
-        email: detailed.admin.email || emailHint,
-        uid: detailed.admin.uid,
-        role: detailed.admin.role,
-        emailVerified: true,
-        hasCustomClaim: detailed.hasCustomClaim,
-        hasServiceCredentials: detailed.hasServiceCredentials,
-      });
-      return res.json({
-        authenticated: true,
-        email: detailed.admin.email,
-        role: detailed.admin.role,
-      });
-    }
-
     // Fallback check only if local passcode mode is explicitly enabled
     if (process.env.ADMIN_PASSCODE?.trim()) {
       const local = verifyLocalAdminToken(token);
@@ -3065,13 +2967,8 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
     logAdminAuthDiagnostic({
       source: 'server',
-      stage: detailed.stage,
-      code: detailed.code,
+      stage: hasSupabaseServerCredentials() ? 'supabase_token_invalid' : 'supabase_not_configured',
       email: emailHint,
-      uid: detailed.uid,
-      emailVerified: detailed.emailVerified,
-      hasCustomClaim: detailed.hasCustomClaim,
-      hasServiceCredentials: detailed.hasServiceCredentials,
     });
 
     const failResult = recordAdminAuthFailure(clientIp, emailHint);
@@ -3633,18 +3530,49 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
   const handleDatabaseStatus = async (_req: Request, res: Response) => {
     const activeSupabase = storageMode === 'supabase' && Boolean(supabaseAdminInstance);
-    const activeFirestore = storageMode === 'firestore' && Boolean(firestoreDbInstance);
     res.json({
       storageMode,
       supabaseConnected: activeSupabase,
-      firestoreConnected: activeFirestore,
-      cloudSyncConfigured: activeSupabase || activeFirestore,
+      cloudSyncConfigured: activeSupabase,
       sessionVerificationEnabled: true,
       lastHydratedAt,
     });
   };
   app.get('/api/admin/database/status', requireCoreAdminRead, handleDatabaseStatus);
-  app.get('/api/admin/firebase/status', requireCoreAdminRead, handleDatabaseStatus);
+
+  app.post('/api/admin/database/sync-defaults', requireCoreAdminWrite, async (_req, res) => {
+    try {
+      const createdCount = await withStoreLock(async () => {
+        const store = readLocalStore();
+        const defaults = buildDefaultStore();
+        let created = 0;
+
+        if (store.offers.length === 0 && defaults.offers.length > 0) {
+          store.offers = defaults.offers;
+          created += defaults.offers.length;
+        }
+        if (store.scratchRewards.length === 0 && defaults.scratchRewards.length > 0) {
+          store.scratchRewards = defaults.scratchRewards;
+          created += defaults.scratchRewards.length;
+        }
+        if (store.galleryItems.length === 0 && defaults.galleryItems.length > 0) {
+          store.galleryItems = defaults.galleryItems;
+          created += defaults.galleryItems.length;
+        }
+
+        if (created > 0) {
+          writeLocalStore(store);
+          broadcastOffersUpdated();
+        }
+        return created;
+      });
+      res.json({ ok: true, createdCount, storageMode });
+    } catch (err) {
+      res.status(resolveErrorHttpStatus(err, 500)).json({
+        error: sanitizeServerErrorMessage(err, 'Unable to sync default records.'),
+      });
+    }
+  });
 
   app.get('/api/gallery', (_req, res) => {
     const items = [...readLocalStore().galleryItems]

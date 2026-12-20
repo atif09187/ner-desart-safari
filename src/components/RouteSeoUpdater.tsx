@@ -24,7 +24,10 @@ export function RouteSeoUpdater() {
       seoOverrides,
       faqs,
     });
-    const siteUrl = siteSettings.websiteUrl;
+    const siteUrl =
+      (typeof window !== 'undefined' && window.location?.origin) ||
+      siteSettings.websiteUrl ||
+      '';
     const canonicalUrl = `${siteUrl}${seo.path}`;
     const ogImageUrl = seo.ogImage.startsWith('http')
       ? seo.ogImage

@@ -30,17 +30,15 @@ import {
   VisitorOfferTimerRecord,
 } from '../types/offers';
 import {
-  FirebaseConnectionState,
-  getFirebaseAnalytics,
-  getFirebaseConnectionState,
-  isFirebaseConfigured,
-  testConnection,
-} from '../lib/firebase';
-import {
+  getSupabaseConnectionState,
   subscribePublicGallery,
   subscribePublicPackages,
   subscribePublicSiteSettings,
-} from '../services/firebase-service';
+  SupabaseConnectionState,
+  testSupabaseConnection,
+} from '../services/supabase-service';
+import { isSupabaseClientConfigured } from '../lib/supabase';
+import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 import {
   getOrCreateClientVisitorKey,
   loadStoredScratchClaim,
@@ -72,8 +70,8 @@ interface SiteDataContextValue {
   reviewStats: ReviewStats;
   loading: boolean;
   realtimeConnected: boolean;
-  firebaseConnectionState: FirebaseConnectionState;
-  recheckFirebaseConnection: () => Promise<FirebaseConnectionState>;
+  supabaseConnectionState: SupabaseConnectionState;
+  recheckSupabaseConnection: () => Promise<SupabaseConnectionState>;
   buildWhatsAppUrl: (customMessage?: string) => string;
   refreshSiteData: () => void;
   refreshPublicOffers: () => Promise<void>;
@@ -148,8 +146,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [googleReviews, setGoogleReviews] = useState<CustomerReview[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
-  const [firebaseConnectionState, setFirebaseConnectionState] = useState<FirebaseConnectionState>(
-    () => getFirebaseConnectionState()
+  const [supabaseConnectionState, setSupabaseConnectionState] = useState<SupabaseConnectionState>(
+    () => getSupabaseConnectionState()
   );
 
   const [scratchSettings, setScratchSettings] = useState<ScratchSettings>(DEFAULT_SCRATCH_SETTINGS);
@@ -166,7 +164,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         credentials: 'same-origin',
       });
       if (!resp.ok) return;
-      const data = (await resp.json()) as ScratchPublicState;
+      const { data } = await readJsonSafe<ScratchPublicState>(resp);
+      if (!data) return;
       if (data.settings) {
         setScratchSettings(data.settings);
       }
@@ -187,12 +186,13 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         credentials: 'same-origin',
       });
       if (!resp.ok) return;
-      const data = (await resp.json()) as {
+      const { data } = await readJsonSafe<{
         offers?: DynamicOffer[];
         promotionSettings?: PromotionSettings;
         testimonials?: AdminTestimonial[];
         visitorTimers?: Record<string, VisitorOfferTimerRecord>;
-      };
+      }>(resp);
+      if (!data) return;
 
       let mergedTimers = visitorTimersRef.current;
       if (data.visitorTimers && typeof data.visitorTimers === 'object') {
@@ -238,21 +238,21 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         }).catch(() => null),
       ]);
       if (stateResp.ok) {
-        const data = (await stateResp.json()) as {
+        const { data } = await readJsonSafe<{
           packageOverrides?: PackageOverrideRecord[];
           siteSettings?: Partial<SiteSettings>;
           promotionSettings?: PromotionSettings;
-        };
-        if (Array.isArray(data.packageOverrides)) {
+        }>(stateResp);
+        if (data && Array.isArray(data.packageOverrides)) {
           setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, data.packageOverrides));
         }
-        if (data.siteSettings && typeof data.siteSettings === 'object') {
+        if (data?.siteSettings && typeof data.siteSettings === 'object') {
           setSiteSettings((prev) => ({
             ...prev,
             ...data.siteSettings,
           }));
         }
-        if (data.promotionSettings && typeof data.promotionSettings === 'object') {
+        if (data?.promotionSettings && typeof data.promotionSettings === 'object') {
           setPromotionSettings({
             promoSectionEnabled: data.promotionSettings.promoSectionEnabled !== false,
             featuredOfferId: data.promotionSettings.featuredOfferId ?? null,
@@ -261,8 +261,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         }
       }
       if (galleryResp && galleryResp.ok) {
-        const gData = (await galleryResp.json()) as { gallery?: ManagedGalleryAsset[] };
-        if (Array.isArray(gData.gallery) && gData.gallery.length > 0) {
+        const { data: gData } = await readJsonSafe<{ gallery?: ManagedGalleryAsset[] }>(galleryResp);
+        if (gData && Array.isArray(gData.gallery) && gData.gallery.length > 0) {
           setAllGallery(gData.gallery);
         }
       }
@@ -271,9 +271,9 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const recheckFirebaseConnection = useCallback(async () => {
-    const next = await testConnection(true);
-    setFirebaseConnectionState(next);
+  const recheckSupabaseConnection = useCallback(async () => {
+    const next = await testSupabaseConnection(true);
+    setSupabaseConnectionState(next);
     return next;
   }, []);
 
@@ -284,12 +284,13 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         credentials: 'same-origin',
       });
       if (!resp.ok) return;
-      const data = (await resp.json()) as {
+      const { data } = await readJsonSafe<{
         reviews?: CustomerReview[];
         featuredReviews?: CustomerReview[];
         companyReviews?: CustomerReview[];
         googleReviews?: CustomerReview[];
-      };
+      }>(resp);
+      if (!data) return;
       if (Array.isArray(data.reviews)) {
         setReviews(data.reviews);
       }
@@ -321,31 +322,30 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     refreshSiteData();
   }, [refreshSiteData]);
 
-  // Real-time synchronization: Firebase Firestore + SSE fallback
+  // Real-time synchronization: Supabase Realtime + SSE fallback
   useEffect(() => {
     let cleanup: (() => void) | undefined;
     let disposed = false;
-    const fbUnsubs: Array<() => void> = [];
+    const sbUnsubs: Array<() => void> = [];
 
-    if (isFirebaseConfigured) {
-      void getFirebaseAnalytics();
-      void testConnection().then((state) => {
+    if (isSupabaseClientConfigured()) {
+      void testSupabaseConnection().then((state) => {
         if (disposed) return;
-        setFirebaseConnectionState(state);
-        if (!state.firestoreReachable) {
+        setSupabaseConnectionState(state);
+        if (!state.connected) {
           return;
         }
-        fbUnsubs.push(
+        sbUnsubs.push(
           subscribePublicSiteSettings((settingsPatch) => {
             setSiteSettings((prev) => ({ ...prev, ...settingsPatch }));
           })
         );
-        fbUnsubs.push(
+        sbUnsubs.push(
           subscribePublicGallery((items) => {
             if (items.length > 0) setAllGallery(items);
           })
         );
-        fbUnsubs.push(
+        sbUnsubs.push(
           subscribePublicPackages((overrides) => {
             if (overrides.length > 0) {
               setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, overrides));
@@ -401,7 +401,7 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
       disposed = true;
       window.clearInterval(expiryPruneTimer);
       cleanup?.();
-      for (const unsub of fbUnsubs) {
+      for (const unsub of sbUnsubs) {
         unsub();
       }
     };
@@ -451,9 +451,16 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
       credentials: 'same-origin',
       body: JSON.stringify({ visitorKey }),
     });
-    const data = (await resp.json()) as ScratchPublicState & { error?: string };
-    if (!resp.ok) {
-      throw new Error(data.error || 'Could not reveal your scratch coupon.');
+    const { data, isJson } = await readJsonSafe<ScratchPublicState & { error?: string }>(resp);
+    if (!resp.ok || !isJson || !data) {
+      throw new Error(
+        extractApiErrorMessage(
+          data,
+          !isJson
+            ? 'Scratch reward service returned an invalid response. Please refresh and try again.'
+            : 'Could not reveal your scratch coupon.'
+        )
+      );
     }
     if (data.settings) setScratchSettings(data.settings);
     setScratchCanScratch(Boolean(data.canScratch));
@@ -518,8 +525,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         reviewStats,
         loading,
         realtimeConnected,
-        firebaseConnectionState,
-        recheckFirebaseConnection,
+        supabaseConnectionState,
+        recheckSupabaseConnection,
         buildWhatsAppUrl,
         refreshSiteData,
         refreshPublicOffers,

@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { SafariPackage, calculatePackagePricing } from '../config/package-data';
 import { BookingChannel, BookingRecord, DynamicOffer } from '../types/offers';
-import { syncBookingToFirestore } from '../services/firebase-service';
+import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import {
@@ -537,12 +537,14 @@ export function BookingPage() {
           }),
         });
         if (!resp.ok) return;
-        const data = (await resp.json()) as {
+        const parsed = await readJsonSafe<{
           eligible: boolean;
           reason: string;
           couponStatus: 'none' | 'applied' | 'invalid';
           appliedOffer: DynamicOffer | null;
-        };
+        }>(resp);
+        const data = parsed.data;
+        if (!data) return;
         if (data.eligible && data.appliedOffer) {
           setServerValidatedCouponOffer(data.appliedOffer);
           setServerCouponInvalid(false);
@@ -943,21 +945,19 @@ export function BookingPage() {
       });
 
       if (!resp.ok) {
-        const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+        const parsedErr = await readJsonSafe<{ error?: string }>(resp);
         await Promise.all([refreshPublicOffers(), refreshScratchState()]);
-        setValidationError(errBody.error || t.booking.step4.offerRedeemError);
+        setValidationError(extractApiErrorMessage(parsedErr.data, t.booking.step4.offerRedeemError));
         setSubmittingChannel(null);
         return;
       }
 
-      const data = (await resp.json().catch(() => null)) as {
+      const parsed = await readJsonSafe<{
         booking?: BookingRecord;
-      } | null;
+      }>(resp);
+      const data = parsed.data;
       if (data?.booking?.bookingReference) {
         referenceId = data.booking.bookingReference;
-      }
-      if (data?.booking) {
-        void syncBookingToFirestore(data.booking);
       }
       await Promise.all([refreshPublicOffers(), refreshScratchState()]);
     } catch {

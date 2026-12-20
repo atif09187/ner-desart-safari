@@ -6,7 +6,7 @@ import { useSiteData } from '../context/SiteDataContext';
 import { WhatsAppIcon } from '../components/WhatsAppIcon';
 import { useScrollReveal } from '../utils/scroll-reveal';
 import { SupportInquiryRecord } from '../types/offers';
-import { syncContactInquiryToFirestore } from '../services/firebase-service';
+import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 
 function generateClientRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -95,18 +95,18 @@ export function ContactPage() {
         }),
       });
 
-      const data = (await resp.json().catch(() => ({}))) as {
+      const parsed = await readJsonSafe<{
         inquiry?: SupportInquiryRecord;
         error?: string;
-      };
+      }>(resp);
+      const data = parsed.data || {};
 
       if (!resp.ok || !data.inquiry) {
-        setError(data.error || 'Unable to submit your inquiry right now. Please try again.');
+        setError(extractApiErrorMessage(data, 'Unable to submit your inquiry right now. Please try again.'));
         return;
       }
 
       setSubmittedInquiry(data.inquiry);
-      void syncContactInquiryToFirestore(data.inquiry);
     } catch {
       setError('Network error while submitting your inquiry. Please try again.');
     } finally {

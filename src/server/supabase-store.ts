@@ -19,7 +19,33 @@ import type {
   SupportInquiryRecord,
 } from '../types/offers.ts';
 import type { CustomerReview, SiteSettings, SupportMessage } from '../types/site.ts';
-import type { FirestoreSyncConversation, FirestoreSyncStoreState } from './firestore-store.ts';
+
+export interface SyncConversation extends SupportConversationRecord {
+  messages: SupportMessage[];
+}
+
+export interface SyncStoreState {
+  offers: DynamicOffer[];
+  redemptions: OfferRedemptionRecord[];
+  analyticsEvents: unknown[];
+  promotionSettings: PromotionSettings;
+  visitorTimers: unknown[];
+  testimonials: AdminTestimonial[];
+  reviews: CustomerReview[];
+  scratchSettings: ScratchSettings;
+  scratchRewards: ScratchReward[];
+  scratchClaims: ScratchClaim[];
+  scratchRedemptions: ScratchRedemptionRecord[];
+  bookings: BookingRecord[];
+  supportInquiries: SupportInquiryRecord[];
+  packageOverrides: PackageOverrideRecord[];
+  siteSettings: Partial<SiteSettings>;
+  notifications: AdminNotificationRecord[];
+  paymentRecords: PaymentRecord[];
+  galleryItems: Array<Record<string, unknown> & { id: string }>;
+  activityLogs: AdminActivityLog[];
+  supportConversations: SyncConversation[];
+}
 
 export class SupabasePersistenceError extends Error {
   statusCode: number;
@@ -300,8 +326,8 @@ function diffTableRows(
 }
 
 export function computeStoreSupabaseDiff(
-  prev: FirestoreSyncStoreState,
-  next: FirestoreSyncStoreState,
+  prev: SyncStoreState,
+  next: SyncStoreState,
   deriveCustomers: (bookings: BookingRecord[]) => CustomerSummaryRecord[]
 ): SupabaseSyncOp[] {
   const ops: SupabaseSyncOp[] = [];
@@ -601,7 +627,7 @@ export function computeStoreSupabaseDiff(
       next.supportConversations.map(mapConversationHeaderToRow)
     )
   );
-  const flattenMsgs = (convs: FirestoreSyncConversation[]) =>
+  const flattenMsgs = (convs: SyncConversation[]) =>
     convs.flatMap((c) => (c.messages || []).map((m) => mapMessageToRow(c.id, m)));
   push(diffTableRows('support_messages', 'id', flattenMsgs(prev.supportConversations), flattenMsgs(next.supportConversations)));
 
@@ -663,8 +689,8 @@ export async function commitSupabaseOps(
 
 export async function hydrateStoreFromSupabase(
   client: SupabaseClient,
-  defaults: FirestoreSyncStoreState
-): Promise<FirestoreSyncStoreState> {
+  defaults: SyncStoreState
+): Promise<SyncStoreState> {
   const selectAll = async (table: string) => {
     const { data, error } = await client.from(table).select('*');
     if (error) {

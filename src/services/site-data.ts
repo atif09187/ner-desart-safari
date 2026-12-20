@@ -1,4 +1,5 @@
 import { BUSINESS_CONFIG, buildBusinessWhatsAppUrl } from '../config/business.js';
+import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 import { CONTACT_CONFIG } from '../config/contact-config';
 import { GALLERY_LIST } from '../config/image-config';
 import { SAFARI_PACKAGES } from '../config/package-data';
@@ -209,25 +210,22 @@ export const localSiteService = {
         }),
       });
 
-      const data = (await resp.json().catch(() => ({}))) as {
+      const parsed = await readJsonSafe<{
         ok?: boolean;
         status?: 'pending';
         review?: CustomerReview;
         isVerifiedBooking?: boolean;
         error?: string;
-      };
+      }>(resp);
+      const data = parsed.data || {};
 
       if (!resp.ok || !data.review) {
         return {
           ok: false,
           isVerifiedBooking: false,
-          error: data.error || 'Unable to submit your review right now. Please try again.',
+          error: extractApiErrorMessage(data, 'Unable to submit your review right now. Please try again.'),
         };
       }
-
-      void import('./firebase-service')
-        .then(({ syncReviewToFirestore }) => syncReviewToFirestore(data.review!))
-        .catch(() => undefined);
 
       return {
         ok: true,

@@ -14,14 +14,7 @@ import { getOrCreateClientVisitorKey } from '../lib/visitor-session';
 import { localSiteService } from '../services/site-data';
 import { SupportConversation, SupportMessage } from '../types/site';
 import { isValidEmail } from '../utils/pricing-engine';
-import {
-  createOrResumeSupportConversationInFirestore,
-  markSupportMessagesSeenInFirestore,
-  sendSupportMessageToFirestore,
-  setSupportTypingInFirestore,
-  subscribeSupportConversationHeader,
-  subscribeSupportConversationMessages,
-} from '../services/firebase-service';
+import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 
 interface LiveSupportChatProps {
   variant?: 'compact' | 'page';
@@ -92,7 +85,6 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
       } catch {
         // Ignore network interruption
       }
-      void markSupportMessagesSeenInFirestore(convId, 'customer');
     },
     []
   );
@@ -109,11 +101,12 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
           return;
         }
         if (!resp.ok) return;
-        const data = (await resp.json()) as {
+        const { data } = await readJsonSafe<{
           conversation?: Partial<SupportConversation> & { agentTypingAt?: string | null };
           messages?: SupportMessage[];
           supportOnline?: boolean;
-        };
+        }>(resp);
+        if (!data) return;
         if (typeof data.supportOnline === 'boolean') {
           setSupportOnline(data.supportOnline);
         }
@@ -143,13 +136,13 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
     [markAgentRepliesSeen]
   );
 
-  // Sync live status & conversation state via SSE + Firestore real-time listeners
+  // Sync live status & conversation state via SSE + periodic fallback polling
   useEffect(() => {
     void fetch('/api/support-status', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { supportOnline?: boolean } | null) => {
-        if (data && typeof data.supportOnline === 'boolean') {
-          setSupportOnline(data.supportOnline);
+      .then((r) => (r.ok ? readJsonSafe<{ supportOnline?: boolean }>(r) : null))
+      .then((res) => {
+        if (res?.data && typeof res.data.supportOnline === 'boolean') {
+          setSupportOnline(res.data.supportOnline);
         }
       })
       .catch(() => undefined);
@@ -167,42 +160,15 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
       });
     }
 
-    const unsubMsgs = subscribeSupportConversationMessages(convId, (liveMessages) => {
-      if (liveMessages.length === 0) return;
-      setConversation((prev) => {
-        if (!prev || prev.id !== convId) return prev;
-        const merged: SupportConversation = {
-          ...prev,
-          messages: liveMessages,
-          updatedAt: new Date().toISOString(),
-        };
-        localSiteService.saveSupportConversation(merged);
-        return merged;
-      });
-      void markAgentRepliesSeen(convId, liveMessages);
-    });
-
-    const unsubHeader = subscribeSupportConversationHeader(convId, (header) => {
-      if (header.agentTypingAt !== undefined) {
-        setAgentTypingAt(header.agentTypingAt || null);
-      }
-      if (header.status) {
-        const normalized: SupportConversation['status'] =
-          header.status === 'resolved'
-            ? 'resolved'
-            : header.status === 'pending' || header.status === 'read'
-            ? 'pending'
-            : 'open';
-        setConversation((prev) => (prev && prev.id === convId ? { ...prev, status: normalized } : prev));
-      }
-    });
+    const pollTimer = window.setInterval(() => {
+      void fetchConversationSnapshot(convId);
+    }, 6000);
 
     return () => {
       eventSource?.close();
-      unsubMsgs();
-      unsubHeader();
+      window.clearInterval(pollTimer);
     };
-  }, [conversation?.id, fetchConversationSnapshot, markAgentRepliesSeen]);
+  }, [conversation?.id, fetchConversationSnapshot]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -217,7 +183,6 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ visitorKey, isTyping }),
       }).catch(() => undefined);
-      void setSupportTypingInFirestore(conversation.id, 'customer', isTyping);
     },
     [conversation?.id]
   );
@@ -259,15 +224,16 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
         }),
       });
 
-      const data = (await resp.json()) as {
+      const parsed = await readJsonSafe<{
         conversation?: SupportConversation;
         messages?: SupportMessage[];
         supportOnline?: boolean;
         error?: string;
-      };
+      }>(resp);
+      const data = parsed.data || {};
 
       if (!resp.ok || !data.conversation) {
-        throw new Error(data.error || 'Unable to start support chat right now.');
+        throw new Error(extractApiErrorMessage(data, 'Unable to start support chat right now.'));
       }
 
       if (typeof data.supportOnline === 'boolean') {
@@ -280,14 +246,6 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
       };
       setConversation(activeConv);
       localSiteService.saveSupportConversation(activeConv);
-
-      void createOrResumeSupportConversationInFirestore({
-        conversationId: activeConv.id,
-        visitorKey,
-        customerName: cleanName,
-        customerEmail: cleanEmail,
-        topic: 'Support',
-      });
     } catch (err) {
       setFormError((err as Error).message);
     } finally {
@@ -342,18 +300,18 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
         }
       );
 
-      const data = (await resp.json()) as {
+      const parsed = await readJsonSafe<{
         conversation?: SupportConversation;
         messages?: SupportMessage[];
         error?: string;
-      };
+      }>(resp);
+      const data = parsed.data || {};
 
       if (!resp.ok || !data.messages) {
-        throw new Error(data.error || 'Message could not be sent. Please try again.');
+        throw new Error(extractApiErrorMessage(data, 'Message could not be sent. Please try again.'));
       }
 
       const nextMessages = data.messages;
-      const lastCustomerMsg = [...nextMessages].reverse().find((m) => m.sender === 'customer');
 
       setConversation((prev) => {
         if (!prev) return prev;
@@ -369,18 +327,6 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
       });
 
       setMessageInput('');
-
-      if (lastCustomerMsg) {
-        void sendSupportMessageToFirestore({
-          conversationId: conversation.id,
-          visitorKey,
-          customerName: conversation.customerName,
-          customerEmail: conversation.customerEmail,
-          topic: 'Support',
-          text,
-          messageId: lastCustomerMsg.id,
-        });
-      }
     } catch (err) {
       setSendError((err as Error).message);
     } finally {

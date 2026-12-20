@@ -1,5 +1,4 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
   Activity,
   BarChart3,
@@ -35,31 +34,16 @@ import {
   X,
 } from 'lucide-react';
 import { useSiteData } from '../context/SiteDataContext';
-import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { formatDubaiDateTimeLabel, getDubaiLocalInputValue } from '../lib/dubai-time';
-import {
-  deleteGalleryItemInFirestore,
-  deleteReviewInFirestore,
-  logAdminActivity,
-  markAllNotificationsReadInFirestore,
-  markNotificationReadInFirestore,
-  markSupportMessagesSeenInFirestore,
-  moderateReviewInFirestore,
-  saveSiteSettingsInFirestore,
-  seedFirestoreDefaultsNonDestructive,
-  sendAdminSupportReplyInFirestore,
-  setSupportTypingInFirestore,
-  signInAdminWithFirebase,
-  signOutFirebaseAdmin,
-  subscribeAdminFirestoreCollections,
-  updateBookingAndPaymentInFirestore,
-  updateSupportConversationStatusInFirestore,
-  upsertGalleryItemInFirestore,
-  upsertPackageInFirestore,
-  verifyCurrentUserAdmin,
-} from '../services/firebase-service';
 import { isSupabaseClientConfigured } from '../lib/supabase';
-import { signInAdminWithSupabase, signOutSupabaseAdmin } from '../services/supabase-service';
+import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
+import {
+  getCurrentSupabaseAdminSession,
+  signInAdminWithSupabase,
+  signOutSupabaseAdmin,
+  subscribeAdminSupabaseEvents,
+  subscribeSupabaseAuthChanges,
+} from '../services/supabase-service';
 import {
   AdminActivityLog,
   AdminAnalyticsDashboard,
@@ -116,8 +100,9 @@ import {
 
 interface AdminAuthStatus {
   available?: boolean;
-  mode: 'firebase';
+  mode: 'supabase' | 'local';
   needsFirstRunSetup: boolean;
+  supabaseConfigured?: boolean;
 }
 
 interface OfferFormState {
@@ -319,8 +304,8 @@ export function AdminOffersPage() {
     refreshPublicReviews,
     refreshScratchState,
     realtimeConnected,
-    firebaseConnectionState,
-    recheckFirebaseConnection,
+    supabaseConnectionState,
+    recheckSupabaseConnection,
   } = useSiteData();
 
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
@@ -356,7 +341,16 @@ export function AdminOffersPage() {
   const [galleryItems, setGalleryItems] = useState<ManagedGalleryAsset[]>([]);
   const [paymentRecords, setPaymentRecords] = useState<PaymentRecord[]>([]);
   const [activityLogs, setActivityLogs] = useState<AdminActivityLog[]>([]);
-  const [syncingFirestore, setSyncingFirestore] = useState(false);
+  const [syncingDefaults, setSyncingDefaults] = useState(false);
+  const [databaseStatus, setDatabaseStatus] = useState<{
+    connected: boolean;
+    storageMode: string;
+    message?: string | null;
+  }>({
+    connected: false,
+    storageMode: 'local_fallback',
+    message: null,
+  });
   const [adminPackages, setAdminPackages] = useState<ManagedSafariPackage[]>([]);
   const [websiteSettings, setWebsiteSettings] = useState<SiteSettings | null>(null);
   const [promotionSettingsDraft, setPromotionSettingsDraft] = useState<PromotionSettings>({
@@ -421,8 +415,8 @@ export function AdminOffersPage() {
   const loadAuthStatus = useCallback(async () => {
     try {
       const resp = await fetch('/api/admin/auth/status', { cache: 'no-store' });
-      if (resp.ok) {
-        const data = (await resp.json()) as AdminAuthStatus;
+      const { data } = await readJsonSafe<AdminAuthStatus>(resp);
+      if (resp.ok && data) {
         setAuthStatus(data);
       }
     } catch {
@@ -434,29 +428,22 @@ export function AdminOffersPage() {
     let active = true;
     void loadAuthStatus();
 
-    if (!isFirebaseConfigured) {
+    if (!isSupabaseClientConfigured()) {
       setAuthChecking(false);
       return;
     }
 
-    const unsub = onAuthStateChanged(auth, async (user) => {
+    const validateAndApplyIdentity = async (
+      identity: Awaited<ReturnType<typeof getCurrentSupabaseAdminSession>>
+    ) => {
+      if (!identity) {
+        if (active) {
+          setAdminToken(null);
+          setAdminIdentityEmail('');
+        }
+        return;
+      }
       try {
-        if (!user || user.isAnonymous) {
-          if (active) {
-            setAdminToken(null);
-            setAdminIdentityEmail('');
-          }
-          return;
-        }
-        const identity = await verifyCurrentUserAdmin(user);
-        if (!identity) {
-          await signOutFirebaseAdmin().catch(() => {});
-          if (active) {
-            setAdminToken(null);
-            setAdminIdentityEmail('');
-          }
-          return;
-        }
         const sessionResp = await fetch('/api/admin/auth/session', {
           method: 'POST',
           headers: {
@@ -467,7 +454,7 @@ export function AdminOffersPage() {
           cache: 'no-store',
         });
         if (!sessionResp.ok) {
-          await signOutFirebaseAdmin().catch(() => {});
+          await signOutSupabaseAdmin().catch(() => {});
           if (active) {
             setAdminToken(null);
             setAdminIdentityEmail('');
@@ -483,11 +470,25 @@ export function AdminOffersPage() {
           setAdminToken(null);
           setAdminIdentityEmail('');
         }
-      } finally {
+      }
+    };
+
+    void getCurrentSupabaseAdminSession()
+      .then((identity) => validateAndApplyIdentity(identity))
+      .catch(() => {
+        if (active) {
+          setAdminToken(null);
+          setAdminIdentityEmail('');
+        }
+      })
+      .finally(() => {
         if (active) {
           setAuthChecking(false);
         }
-      }
+      });
+
+    const unsub = subscribeSupabaseAuthChanges((identity) => {
+      void validateAndApplyIdentity(identity);
     });
 
     return () => {
@@ -516,6 +517,7 @@ export function AdminOffersPage() {
         paymentsResp,
         logsResp,
         supportConvsResp,
+        dbStatusResp,
       ] = await Promise.all([
         fetch('/api/admin/offers', { headers, cache: 'no-store' }),
         fetch('/api/admin/analytics', { headers, cache: 'no-store' }),
@@ -532,6 +534,7 @@ export function AdminOffersPage() {
         fetch('/api/admin/payments', { headers, cache: 'no-store' }),
         fetch('/api/admin/activity-logs', { headers, cache: 'no-store' }),
         fetch('/api/admin/support-conversations', { headers, cache: 'no-store' }),
+        fetch('/api/admin/database/status', { headers, cache: 'no-store' }),
       ]);
       if (offersResp.status === 401 || offersResp.status === 403) {
         clearWorkspaceState();
@@ -539,110 +542,137 @@ export function AdminOffersPage() {
         return;
       }
       if (offersResp.ok) {
-        const oData = (await offersResp.json()) as { offers: DynamicOffer[]; dubaiDate: string };
-        setOffersList(oData.offers || []);
-        setDubaiDate(oData.dubaiDate || '');
+        const { data: oData } = await readJsonSafe<{ offers: DynamicOffer[]; dubaiDate: string }>(offersResp);
+        if (oData) {
+          setOffersList(oData.offers || []);
+          setDubaiDate(oData.dubaiDate || '');
+        }
       }
       if (analyticsResp.ok) {
-        const aData = (await analyticsResp.json()) as AdminAnalyticsDashboard;
-        setAnalytics(aData);
+        const { data: aData } = await readJsonSafe<AdminAnalyticsDashboard>(analyticsResp);
+        if (aData) setAnalytics(aData);
       }
       if (scratchResp.ok) {
-        const sData = (await scratchResp.json()) as ScratchAdminOverview;
-        setScratchOverview(sData);
-        if (sData.settings) {
-          setScratchSettingsDraft(sData.settings);
+        const { data: sData } = await readJsonSafe<ScratchAdminOverview>(scratchResp);
+        if (sData) {
+          setScratchOverview(sData);
+          if (sData.settings) {
+            setScratchSettingsDraft(sData.settings);
+          }
         }
       }
       if (bookingsResp.ok) {
-        const bData = (await bookingsResp.json()) as {
+        const { data: bData } = await readJsonSafe<{
           bookings: BookingRecord[];
           customers: CustomerSummaryRecord[];
           stats: AdminBookingStats;
-        };
-        setBookingsList(bData.bookings || []);
-        setCustomersList(bData.customers || []);
-        setBookingStats(bData.stats || null);
+        }>(bookingsResp);
+        if (bData) {
+          setBookingsList(bData.bookings || []);
+          setCustomersList(bData.customers || []);
+          setBookingStats(bData.stats || null);
+        }
       }
       if (supportResp.ok) {
-        const supData = (await supportResp.json()) as {
+        const { data: supData } = await readJsonSafe<{
           inquiries: SupportInquiryRecord[];
-        };
-        setSupportInquiries(supData.inquiries || []);
+        }>(supportResp);
+        if (supData) setSupportInquiries(supData.inquiries || []);
       }
       if (packagesResp.ok) {
-        const pData = (await packagesResp.json()) as { packages: ManagedSafariPackage[] };
-        setAdminPackages(pData.packages || []);
+        const { data: pData } = await readJsonSafe<{ packages: ManagedSafariPackage[] }>(packagesResp);
+        if (pData) setAdminPackages(pData.packages || []);
       }
       if (siteSettingsResp.ok) {
-        const ssData = (await siteSettingsResp.json()) as { settings: SiteSettings };
-        setWebsiteSettings(ssData.settings || null);
+        const { data: ssData } = await readJsonSafe<{ settings: SiteSettings }>(siteSettingsResp);
+        if (ssData) setWebsiteSettings(ssData.settings || null);
       }
       if (promoSettingsResp.ok) {
-        const psData = (await promoSettingsResp.json()) as { settings: PromotionSettings };
-        if (psData.settings) {
+        const { data: psData } = await readJsonSafe<{ settings: PromotionSettings }>(promoSettingsResp);
+        if (psData?.settings) {
           setPromotionSettingsDraft(psData.settings);
         }
       }
       if (notificationsResp.ok) {
-        const nData = (await notificationsResp.json()) as {
+        const { data: nData } = await readJsonSafe<{
           notifications: AdminNotificationRecord[];
           unreadCount: number;
-        };
-        setNotificationsList(nData.notifications || []);
-        setUnreadNotificationsCount(Number(nData.unreadCount) || 0);
+        }>(notificationsResp);
+        if (nData) {
+          setNotificationsList(nData.notifications || []);
+          setUnreadNotificationsCount(Number(nData.unreadCount) || 0);
+        }
       }
       if (revenueResp.ok) {
-        const rData = (await revenueResp.json()) as RevenueReportSummary;
-        setRevenueReport(rData);
+        const { data: rData } = await readJsonSafe<RevenueReportSummary>(revenueResp);
+        if (rData) setRevenueReport(rData);
       }
       if (reviewsResp.ok) {
-        const revData = (await reviewsResp.json()) as { reviews: CustomerReview[] };
-        setReviewsList(revData.reviews || []);
+        const { data: revData } = await readJsonSafe<{ reviews: CustomerReview[] }>(reviewsResp);
+        if (revData) setReviewsList(revData.reviews || []);
       }
       if (galleryResp.ok) {
-        const gData = (await galleryResp.json()) as { gallery: ManagedGalleryAsset[] };
-        setGalleryItems(gData.gallery || []);
+        const { data: gData } = await readJsonSafe<{ gallery: ManagedGalleryAsset[] }>(galleryResp);
+        if (gData) setGalleryItems(gData.gallery || []);
       }
       if (paymentsResp.ok) {
-        const pData = (await paymentsResp.json()) as { payments: PaymentRecord[] };
-        setPaymentRecords(pData.payments || []);
+        const { data: pData } = await readJsonSafe<{ payments: PaymentRecord[] }>(paymentsResp);
+        if (pData) setPaymentRecords(pData.payments || []);
       }
       if (logsResp.ok) {
-        const lData = (await logsResp.json()) as { logs: AdminActivityLog[] };
-        setActivityLogs(lData.logs || []);
+        const { data: lData } = await readJsonSafe<{ logs: AdminActivityLog[] }>(logsResp);
+        if (lData) setActivityLogs(lData.logs || []);
       }
       if (supportConvsResp.ok) {
-        const scData = (await supportConvsResp.json()) as {
+        const { data: scData } = await readJsonSafe<{
           conversations: AdminSupportThreadItem[];
           supportOnline?: boolean;
           totalUnreadCount?: number;
-        };
-        const convs = scData.conversations || [];
-        setSupportConversations(convs);
-        if (typeof scData.supportOnline === 'boolean') {
-          setSupportOnline(scData.supportOnline);
-        }
-        const totalUnread = Number(scData.totalUnreadCount) || 0;
-        setLastSeenLiveUnread((prev) => {
-          if (prev !== null && totalUnread > prev) {
-            const newestUnread = convs.find((c) => (Number(c.unreadCount) || 0) > 0 || c.unreadByAdmin);
-            if (newestUnread) {
-              setLiveChatAlert({
-                customerName: newestUnread.customerName,
-                preview: newestUnread.lastMessageText || 'New customer support message',
-              });
-            }
+        }>(supportConvsResp);
+        if (scData) {
+          const convs = scData.conversations || [];
+          setSupportConversations(convs);
+          if (typeof scData.supportOnline === 'boolean') {
+            setSupportOnline(scData.supportOnline);
           }
-          return totalUnread;
-        });
+          const totalUnread = Number(scData.totalUnreadCount) || 0;
+          setLastSeenLiveUnread((prev) => {
+            if (prev !== null && totalUnread > prev) {
+              const newestUnread = convs.find((c) => (Number(c.unreadCount) || 0) > 0 || c.unreadByAdmin);
+              if (newestUnread) {
+                setLiveChatAlert({
+                  customerName: newestUnread.customerName,
+                  preview: newestUnread.lastMessageText || 'New customer support message',
+                });
+              }
+            }
+            return totalUnread;
+          });
+        }
+      }
+      if (dbStatusResp.ok) {
+        const { data: dbData } = await readJsonSafe<{
+          storageMode?: string;
+          supabaseConnected?: boolean;
+          lastHydratedAt?: string | null;
+        }>(dbStatusResp);
+        if (dbData) {
+          const connected = Boolean(dbData.supabaseConnected);
+          setDatabaseStatus({
+            connected,
+            storageMode: dbData.storageMode || (connected ? 'supabase' : 'local_fallback'),
+            message: connected
+              ? 'Connected to Supabase PostgreSQL.'
+              : 'Supabase credentials are not active on the server; local fallback store is active.',
+          });
+        }
       }
     } catch {
       setActionMessage({ type: 'err', text: 'Failed to refresh workspace data from server.' });
     } finally {
       setDataLoading(false);
     }
-  }, []);
+  }, [clearWorkspaceState]);
 
   useEffect(() => {
     if (!adminToken) return;
@@ -656,71 +686,16 @@ export function AdminOffersPage() {
       });
     }
 
-    let fbUnsub: (() => void) | undefined;
-    let adminListenerDisposed = false;
-    if (isFirebaseConfigured && auth.currentUser) {
-      void import('../lib/firebase').then(({ testConnection }) =>
-        testConnection().then((conn) => {
-          if (adminListenerDisposed || !conn.firestoreReachable) return;
-          fbUnsub = subscribeAdminFirestoreCollections((patch) => {
-            if (patch.bookings && patch.bookings.length > 0) {
-              setBookingsList((prev) => {
-                const byId = new Map(prev.map((b) => [b.id, b]));
-                for (const b of patch.bookings!) {
-                  byId.set(b.id, b);
-                }
-                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-              });
-            }
-            if (patch.inquiries && patch.inquiries.length > 0) {
-              setSupportInquiries((prev) => {
-                const byId = new Map(prev.map((i) => [i.id, i]));
-                for (const i of patch.inquiries!) {
-                  byId.set(i.id, i);
-                }
-                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-              });
-            }
-            if (patch.supportConversations && patch.supportConversations.length > 0) {
-              setSupportConversations((prev) => {
-                const byId = new Map(prev.map((c) => [c.id, c]));
-                for (const c of patch.supportConversations!) {
-                  const existing = byId.get(c.id);
-                  byId.set(c.id, { ...existing, ...c, messages: existing?.messages });
-                }
-                return [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-              });
-            }
-            if (patch.gallery && patch.gallery.length > 0) {
-              setGalleryItems(patch.gallery);
-            }
-            if (patch.paymentRecords && patch.paymentRecords.length > 0) {
-              setPaymentRecords((prev) => {
-                const byId = new Map(prev.map((p) => [p.id, p]));
-                for (const p of patch.paymentRecords!) {
-                  byId.set(p.id, p);
-                }
-                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-              });
-            }
-            if (patch.activityLogs && patch.activityLogs.length > 0) {
-              setActivityLogs((prev) => {
-                const byId = new Map(prev.map((l) => [l.id, l]));
-                for (const l of patch.activityLogs!) {
-                  byId.set(l.id, l);
-                }
-                return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-              });
-            }
-          });
-        })
-      );
+    let sbUnsub: (() => void) | undefined;
+    if (isSupabaseClientConfigured()) {
+      sbUnsub = subscribeAdminSupabaseEvents(() => {
+        void loadAdminWorkspace(adminToken);
+      });
     }
 
     return () => {
-      adminListenerDisposed = true;
       eventSource?.close();
-      fbUnsub?.();
+      sbUnsub?.();
     };
   }, [adminToken, loadAdminWorkspace]);
 
@@ -742,35 +717,37 @@ export function AdminOffersPage() {
         cache: 'no-store',
       });
       if (!precheckResp.ok) {
-        const precheckData = (await precheckResp.json().catch(() => ({}))) as { error?: string };
+        const { data: precheckData } = await readJsonSafe<{ error?: string }>(precheckResp);
         throw new Error(
-          precheckData.error || 'Too many failed sign-in attempts. Please wait a few minutes and try again.'
+          extractApiErrorMessage(
+            precheckData,
+            'Too many failed sign-in attempts. Please wait a few minutes and try again.'
+          )
         );
+      }
+
+      if (!isSupabaseClientConfigured()) {
+        throw new Error('Supabase authentication is not configured yet. Please check your environment variables.');
       }
 
       let identity;
       try {
-        identity = isSupabaseClientConfigured()
-          ? await signInAdminWithSupabase(normalizedEmail, authPassword)
-          : await signInAdminWithFirebase(normalizedEmail, authPassword);
+        identity = await signInAdminWithSupabase(normalizedEmail, authPassword);
       } catch (err) {
-        const diagStage =
-          err && typeof err === 'object' && 'stage' in err ? String((err as { stage?: unknown }).stage || '') : '';
-        const diagCode =
-          err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
         const failResp = await fetch('/api/admin/auth/failure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             email: normalizedEmail,
-            ...(diagStage ? { stage: diagStage } : {}),
-            ...(diagCode ? { code: diagCode } : {}),
           }),
         }).catch(() => null);
         if (failResp?.status === 429) {
-          const failData = (await failResp.json().catch(() => ({}))) as { error?: string };
+          const { data: failData } = await readJsonSafe<{ error?: string }>(failResp);
           throw new Error(
-            failData.error || 'Too many failed sign-in attempts. Please wait a few minutes and try again.'
+            extractApiErrorMessage(
+              failData,
+              'Too many failed sign-in attempts. Please wait a few minutes and try again.'
+            )
           );
         }
         throw err instanceof Error ? err : new Error('Invalid email address or password.');
@@ -786,13 +763,9 @@ export function AdminOffersPage() {
         cache: 'no-store',
       });
       if (!sessionResp.ok) {
-        if (isSupabaseClientConfigured()) {
-          await signOutSupabaseAdmin().catch(() => {});
-        } else {
-          await signOutFirebaseAdmin().catch(() => {});
-        }
-        const sessionData = (await sessionResp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(sessionData.error || 'Invalid email address or password.');
+        await signOutSupabaseAdmin().catch(() => {});
+        const { data: sessionData } = await readJsonSafe<{ error?: string }>(sessionResp);
+        throw new Error(extractApiErrorMessage(sessionData, 'Invalid email address or password.'));
       }
 
       setAdminToken(identity.idToken);
@@ -826,9 +799,6 @@ export function AdminOffersPage() {
     if (isSupabaseClientConfigured()) {
       await signOutSupabaseAdmin().catch(() => {});
     }
-    if (isFirebaseConfigured && auth.currentUser) {
-      await signOutFirebaseAdmin().catch(() => {});
-    }
   };
 
   const handleUpdateAdminBooking = async (
@@ -851,12 +821,9 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(patch),
       });
-      const data = (await resp.json()) as { booking?: BookingRecord; error?: string };
-      if (!resp.ok || !data.booking) {
-        throw new Error(data.error || 'Could not update booking record.');
-      }
-      if (isFirebaseConfigured && auth.currentUser) {
-        void updateBookingAndPaymentInFirestore(data.booking, patch).catch(() => undefined);
+      const { data } = await readJsonSafe<{ booking?: BookingRecord; error?: string }>(resp);
+      if (!resp.ok || !data?.booking) {
+        throw new Error(extractApiErrorMessage(data, 'Could not update booking record.'));
       }
       setActionMessage({
         type: 'ok',
@@ -883,9 +850,9 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(patch),
       });
-      const data = (await resp.json()) as { inquiry?: SupportInquiryRecord; error?: string };
-      if (!resp.ok || !data.inquiry) {
-        throw new Error(data.error || 'Could not update inquiry.');
+      const { data } = await readJsonSafe<{ inquiry?: SupportInquiryRecord; error?: string }>(resp);
+      if (!resp.ok || !data?.inquiry) {
+        throw new Error(extractApiErrorMessage(data, 'Could not update inquiry.'));
       }
       setActionMessage({
         type: 'ok',
@@ -912,12 +879,9 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(patch),
       });
-      const data = (await resp.json()) as { review?: CustomerReview; error?: string };
-      if (!resp.ok || !data.review) {
-        throw new Error(data.error || 'Could not update review.');
-      }
-      if (isFirebaseConfigured && auth.currentUser) {
-        void moderateReviewInFirestore(data.review, patch).catch(() => undefined);
+      const { data } = await readJsonSafe<{ review?: CustomerReview; error?: string }>(resp);
+      if (!resp.ok || !data?.review) {
+        throw new Error(extractApiErrorMessage(data, 'Could not update review.'));
       }
       setActionMessage({
         type: 'ok',
@@ -942,15 +906,15 @@ export function AdminOffersPage() {
       },
       body: JSON.stringify({ reviews: items }),
     });
-    const data = (await resp.json()) as {
+    const { data } = await readJsonSafe<{
       count?: number;
       imported?: CustomerReview[];
       error?: string;
-    };
+    }>(resp);
     if (!resp.ok) {
-      throw new Error(data.error || 'Could not import reviews.');
+      throw new Error(extractApiErrorMessage(data, 'Could not import reviews.'));
     }
-    const count = Number(data.count ?? data.imported?.length) || items.length;
+    const count = Number(data?.count ?? data?.imported?.length) || items.length;
     setActionMessage({
       type: 'ok',
       text: `Imported ${count} verified historical review(s).`,
@@ -967,12 +931,9 @@ export function AdminOffersPage() {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = (await resp.json()) as { error?: string };
+      const { data } = await readJsonSafe<{ error?: string }>(resp);
       if (!resp.ok) {
-        throw new Error(data.error || 'Could not delete review.');
-      }
-      if (isFirebaseConfigured && auth.currentUser) {
-        void deleteReviewInFirestore(id).catch(() => undefined);
+        throw new Error(extractApiErrorMessage(data, 'Could not delete review.'));
       }
       setActionMessage({ type: 'ok', text: 'Customer review removed.' });
       await Promise.all([loadAdminWorkspace(adminToken), refreshPublicReviews()]);
@@ -1003,16 +964,9 @@ export function AdminOffersPage() {
       },
       body: JSON.stringify(patch),
     });
-    const data = (await resp.json()) as { package?: ManagedSafariPackage; error?: string };
-    if (!resp.ok || !data.package) {
-      throw new Error(data.error || 'Could not update package pricing.');
-    }
-    if (isFirebaseConfigured && auth.currentUser) {
-      void upsertPackageInFirestore({
-        ...patch,
-        id: packageId,
-        title: data.package.name,
-      }).catch(() => undefined);
+    const { data } = await readJsonSafe<{ package?: ManagedSafariPackage; error?: string }>(resp);
+    if (!resp.ok || !data?.package) {
+      throw new Error(extractApiErrorMessage(data, 'Could not update package pricing.'));
     }
     setActionMessage({
       type: 'ok',
@@ -1035,8 +989,10 @@ export function AdminOffersPage() {
         body: JSON.stringify(promotionSettingsDraft),
       });
       if (!resp.ok) {
-        const data = (await resp.json()) as { error?: string };
-        throw new Error(data.error || 'Could not update storefront promotion visibility.');
+        const { data } = await readJsonSafe<{ error?: string }>(resp);
+        throw new Error(
+          extractApiErrorMessage(data, 'Could not update storefront promotion visibility.')
+        );
       }
       setActionMessage({
         type: 'ok',
@@ -1062,12 +1018,9 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(patch),
       });
-      const data = (await resp.json()) as { settings?: SiteSettings; error?: string };
-      if (!resp.ok || !data.settings) {
-        throw new Error(data.error || 'Could not save website settings.');
-      }
-      if (isFirebaseConfigured && auth.currentUser) {
-        void saveSiteSettingsInFirestore(data.settings).catch(() => undefined);
+      const { data } = await readJsonSafe<{ settings?: SiteSettings; error?: string }>(resp);
+      if (!resp.ok || !data?.settings) {
+        throw new Error(extractApiErrorMessage(data, 'Could not save website settings.'));
       }
       setWebsiteSettings(data.settings);
       setActionMessage({
@@ -1092,11 +1045,8 @@ export function AdminOffersPage() {
         body: JSON.stringify({ isRead }),
       });
       if (!resp.ok) {
-        const err = (await resp.json()) as { error?: string };
-        throw new Error(err.error || 'Could not update alert.');
-      }
-      if (isFirebaseConfigured && auth.currentUser) {
-        void markNotificationReadInFirestore(id, isRead);
+        const { data: err } = await readJsonSafe<{ error?: string }>(resp);
+        throw new Error(extractApiErrorMessage(err, 'Could not update alert.'));
       }
       await loadAdminWorkspace(adminToken);
     } catch (err) {
@@ -1112,11 +1062,8 @@ export function AdminOffersPage() {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
       if (!resp.ok) {
-        const err = (await resp.json()) as { error?: string };
-        throw new Error(err.error || 'Could not mark notifications read.');
-      }
-      if (isFirebaseConfigured && auth.currentUser) {
-        void markAllNotificationsReadInFirestore();
+        const { data: err } = await readJsonSafe<{ error?: string }>(resp);
+        throw new Error(extractApiErrorMessage(err, 'Could not mark notifications read.'));
       }
       await loadAdminWorkspace(adminToken);
     } catch (err) {
@@ -1143,12 +1090,9 @@ export function AdminOffersPage() {
       },
       body: JSON.stringify(item),
     });
-    const data = (await resp.json()) as { item?: ManagedGalleryAsset; error?: string };
-    if (!resp.ok || !data.item) {
-      throw new Error(data.error || 'Failed to save gallery photo.');
-    }
-    if (isFirebaseConfigured && auth.currentUser) {
-      void upsertGalleryItemInFirestore({ ...item, id: data.item.id }).catch(() => undefined);
+    const { data } = await readJsonSafe<{ item?: ManagedGalleryAsset; error?: string }>(resp);
+    if (!resp.ok || !data?.item) {
+      throw new Error(extractApiErrorMessage(data, 'Failed to save gallery photo.'));
     }
     setActionMessage({
       type: 'ok',
@@ -1165,12 +1109,12 @@ export function AdminOffersPage() {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     if (!resp.ok) {
-      const err = (await resp.json().catch(() => ({}))) as { error?: string };
-      setActionMessage({ type: 'err', text: err.error || 'Could not remove gallery photo.' });
+      const { data: err } = await readJsonSafe<{ error?: string }>(resp);
+      setActionMessage({
+        type: 'err',
+        text: extractApiErrorMessage(err, 'Could not remove gallery photo.'),
+      });
       return;
-    }
-    if (isFirebaseConfigured && auth.currentUser) {
-      void deleteGalleryItemInFirestore(id).catch(() => undefined);
     }
     setActionMessage({ type: 'ok', text: 'Gallery item removed.' });
     await Promise.all([loadAdminWorkspace(adminToken), Promise.resolve(refreshSiteData())]);
@@ -1190,19 +1134,16 @@ export function AdminOffersPage() {
       },
       body: JSON.stringify({ text, status }),
     });
-    const data = (await resp.json()) as {
+    const { data } = await readJsonSafe<{
       conversation?: AdminSupportThreadItem;
       error?: string;
-    };
-    if (!resp.ok || !data.conversation) {
-      throw new Error(data.error || 'Could not send live chat reply.');
+    }>(resp);
+    if (!resp.ok || !data?.conversation) {
+      throw new Error(extractApiErrorMessage(data, 'Could not send live chat reply.'));
     }
     setSupportConversations((prev) =>
       prev.map((c) => (c.id === conversationId ? data.conversation! : c))
     );
-    if (isFirebaseConfigured && auth.currentUser) {
-      void sendAdminSupportReplyInFirestore(conversationId, text, status).catch(() => undefined);
-    }
     setActionMessage({ type: 'ok', text: 'Live chat reply sent to customer.' });
   };
 
@@ -1219,16 +1160,13 @@ export function AdminOffersPage() {
       },
       body: JSON.stringify({ status }),
     });
-    const data = (await resp.json()) as { conversation?: AdminSupportThreadItem; error?: string };
-    if (!resp.ok || !data.conversation) {
-      throw new Error(data.error || 'Could not update conversation status.');
+    const { data } = await readJsonSafe<{ conversation?: AdminSupportThreadItem; error?: string }>(resp);
+    if (!resp.ok || !data?.conversation) {
+      throw new Error(extractApiErrorMessage(data, 'Could not update conversation status.'));
     }
     setSupportConversations((prev) =>
       prev.map((c) => (c.id === conversationId ? data.conversation! : c))
     );
-    if (isFirebaseConfigured && auth.currentUser) {
-      void updateSupportConversationStatusInFirestore(conversationId, status).catch(() => undefined);
-    }
     setActionMessage({ type: 'ok', text: `Live chat thread marked as ${status}.` });
   };
 
@@ -1248,15 +1186,12 @@ export function AdminOffersPage() {
           }
         );
         if (resp.ok) {
-          const data = (await resp.json()) as { conversation?: AdminSupportThreadItem };
-          if (data.conversation) {
+          const { data } = await readJsonSafe<{ conversation?: AdminSupportThreadItem }>(resp);
+          if (data?.conversation) {
             setSupportConversations((prev) =>
               prev.map((c) => (c.id === conversationId ? data.conversation! : c))
             );
           }
-        }
-        if (isFirebaseConfigured && auth.currentUser) {
-          void markSupportMessagesSeenInFirestore(conversationId, 'agent');
         }
       } catch {
         // Non-fatal receipt update
@@ -1275,16 +1210,13 @@ export function AdminOffersPage() {
       },
       body: JSON.stringify({ supportOnline: nextOnline }),
     });
-    const data = (await resp.json()) as { supportOnline?: boolean; error?: string };
+    const { data } = await readJsonSafe<{ supportOnline?: boolean; error?: string }>(resp);
     if (!resp.ok) {
-      throw new Error(data.error || 'Could not update support availability.');
+      throw new Error(extractApiErrorMessage(data, 'Could not update support availability.'));
     }
-    const resolved = data.supportOnline !== false;
+    const resolved = data?.supportOnline !== false;
     setSupportOnline(resolved);
     setWebsiteSettings((prev) => (prev ? { ...prev, supportOnline: resolved } : prev));
-    if (isFirebaseConfigured && auth.currentUser) {
-      void saveSiteSettingsInFirestore({ supportOnline: resolved }).catch(() => undefined);
-    }
     await Promise.resolve(refreshSiteData());
     setActionMessage({
       type: 'ok',
@@ -1303,40 +1235,40 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify({ isTyping }),
       }).catch(() => undefined);
-      if (isFirebaseConfigured && auth.currentUser) {
-        void setSupportTypingInFirestore(conversationId, 'agent', isTyping);
-      }
     },
     [adminToken]
   );
 
-  const handleSyncFirestoreDefaults = async () => {
-    setSyncingFirestore(true);
+  const handleSyncDatabaseDefaults = async () => {
+    if (!adminToken) return;
+    setSyncingDefaults(true);
     setActionMessage(null);
     try {
-      const result = await seedFirestoreDefaultsNonDestructive({
-        bookings: bookingsList,
-        offers: offersList,
-        reviews: reviewsList,
-        inquiries: supportInquiries,
-        scratchSettings: scratchSettingsDraft,
-        scratchRewards: scratchOverview?.rewards || [],
-        promotionSettings: promotionSettingsDraft,
-        siteSettings: websiteSettings,
+      const resp = await fetch('/api/admin/database/sync-defaults', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
       });
-      await recheckFirebaseConnection();
+      const { data } = await readJsonSafe<{
+        createdCount?: number;
+        storageMode?: string;
+        error?: string;
+      }>(resp);
+      if (!resp.ok) {
+        throw new Error(extractApiErrorMessage(data, 'Database sync failed.'));
+      }
+      await recheckSupabaseConnection();
       setActionMessage({
         type: 'ok',
-        text: `Non-destructive Firestore sync complete: ${result.createdCount} missing documents initialized.`,
+        text: `Non-destructive sync complete: ${Number(data?.createdCount) || 0} missing default records initialized.`,
       });
-      if (adminToken) await loadAdminWorkspace(adminToken);
+      await loadAdminWorkspace(adminToken);
     } catch (err) {
       setActionMessage({
         type: 'err',
-        text: `Firestore sync failed: ${(err as Error).message}`,
+        text: `Database sync failed: ${(err as Error).message}`,
       });
     } finally {
-      setSyncingFirestore(false);
+      setSyncingDefaults(false);
     }
   };
 
@@ -1354,9 +1286,9 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(scratchSettingsDraft),
       });
-      const data = (await resp.json()) as { settings?: ScratchSettings; error?: string };
+      const { data } = await readJsonSafe<{ settings?: ScratchSettings; error?: string }>(resp);
       if (!resp.ok) {
-        throw new Error(data.error || 'Could not update scratch settings.');
+        throw new Error(extractApiErrorMessage(data, 'Could not update scratch settings.'));
       }
       setActionMessage({ type: 'ok', text: 'Scratch & Win settings updated & synced live.' });
       await Promise.all([loadAdminWorkspace(adminToken), refreshScratchState()]);
@@ -1396,9 +1328,9 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(payload),
       });
-      const data = (await resp.json()) as { reward?: ScratchReward; error?: string };
+      const { data } = await readJsonSafe<{ reward?: ScratchReward; error?: string }>(resp);
       if (!resp.ok) {
-        throw new Error(data.error || 'Could not save scratch reward.');
+        throw new Error(extractApiErrorMessage(data, 'Could not save scratch reward.'));
       }
       setScratchEditorOpen(false);
       setActionMessage({
@@ -1427,8 +1359,8 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify({ isActive: !reward.isActive }),
       });
-      const data = (await resp.json()) as { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'Failed to update reward status.');
+      const { data } = await readJsonSafe<{ error?: string }>(resp);
+      if (!resp.ok) throw new Error(extractApiErrorMessage(data, 'Failed to update reward status.'));
       setActionMessage({
         type: 'ok',
         text: `"${reward.title}" ${reward.isActive ? 'paused' : 'activated'}.`,
@@ -1447,8 +1379,8 @@ export function AdminOffersPage() {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = (await resp.json()) as { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'Delete failed.');
+      const { data } = await readJsonSafe<{ error?: string }>(resp);
+      if (!resp.ok) throw new Error(extractApiErrorMessage(data, 'Delete failed.'));
       setConfirmDeleteScratchId(null);
       setActionMessage({ type: 'ok', text: 'Scratch reward removed or deactivated cleanly.' });
       await Promise.all([loadAdminWorkspace(adminToken), refreshScratchState()]);
@@ -1509,17 +1441,9 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify(payload),
       });
-      const data = (await resp.json()) as { offer?: DynamicOffer; error?: string };
+      const { data } = await readJsonSafe<{ offer?: DynamicOffer; error?: string }>(resp);
       if (!resp.ok) {
-        throw new Error(data.error || 'Could not save offer.');
-      }
-      if (isFirebaseConfigured && auth.currentUser) {
-        void logAdminActivity({
-          action: formState.id ? 'update_offer' : 'create_offer',
-          targetCollection: 'offers',
-          targetId: data.offer?.id || formState.id || null,
-          summary: `${formState.id ? 'Updated' : 'Created'} offer "${payload.title}"`,
-        });
+        throw new Error(extractApiErrorMessage(data, 'Could not save offer.'));
       }
       setEditorOpen(false);
       setActionMessage({
@@ -1546,8 +1470,8 @@ export function AdminOffersPage() {
         },
         body: JSON.stringify({ status: targetStatus }),
       });
-      const data = (await resp.json()) as { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'Status update failed.');
+      const { data } = await readJsonSafe<{ error?: string }>(resp);
+      if (!resp.ok) throw new Error(extractApiErrorMessage(data, 'Status update failed.'));
       setActionMessage({
         type: 'ok',
         text: `"${offer.title}" marked as ${targetStatus}.`,
@@ -1566,8 +1490,8 @@ export function AdminOffersPage() {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = (await resp.json()) as { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'Duplicate failed.');
+      const { data } = await readJsonSafe<{ error?: string }>(resp);
+      if (!resp.ok) throw new Error(extractApiErrorMessage(data, 'Duplicate failed.'));
       setActionMessage({ type: 'ok', text: 'Offer duplicated as a draft.' });
       await loadAdminWorkspace(adminToken);
     } catch (err) {
@@ -1583,8 +1507,8 @@ export function AdminOffersPage() {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = (await resp.json()) as { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'Delete failed.');
+      const { data } = await readJsonSafe<{ error?: string }>(resp);
+      if (!resp.ok) throw new Error(extractApiErrorMessage(data, 'Delete failed.'));
       setConfirmDeleteId(null);
       setActionMessage({ type: 'ok', text: 'Offer deleted or archived cleanly.' });
       await Promise.all([loadAdminWorkspace(adminToken), refreshPublicOffers()]);
@@ -2120,24 +2044,54 @@ export function AdminOffersPage() {
               <AdminWebsiteSettingsPanel
                 settings={websiteSettings}
                 onSaveSettings={handleSaveWebsiteSettings}
-                firebaseStatus={{
-                  projectId: '',
-                  firestoreReachable: firebaseConnectionState.firestoreReachable,
-                  firestoreCode: null,
-                  firestoreMessage: null,
-                  hasServerServiceAccount: false,
+                databaseStatus={{
+                  connected: databaseStatus.connected || supabaseConnectionState.connected,
+                  storageMode: databaseStatus.storageMode,
+                  message: databaseStatus.message || supabaseConnectionState.message,
                 }}
-                onTestFirebase={async () => {
-                  const res = await recheckFirebaseConnection();
+                onTestDatabase={async () => {
+                  const res = await recheckSupabaseConnection();
+                  if (adminToken) {
+                    const dbResp = await fetch('/api/admin/database/status', {
+                      headers: { Authorization: `Bearer ${adminToken}` },
+                      cache: 'no-store',
+                    }).catch(() => null);
+                    if (dbResp?.ok) {
+                      const { data: dbData } = await readJsonSafe<{
+                        storageMode?: string;
+                        supabaseConnected?: boolean;
+                      }>(dbResp);
+                      if (dbData) {
+                        const connected = Boolean(dbData.supabaseConnected);
+                        setDatabaseStatus({
+                          connected,
+                          storageMode: dbData.storageMode || (connected ? 'supabase' : 'local_fallback'),
+                          message: connected
+                            ? 'Connected to Supabase PostgreSQL.'
+                            : 'Supabase server credentials are not active; local fallback store is active.',
+                        });
+                        setActionMessage({
+                          type: connected || res.connected ? 'ok' : 'err',
+                          text:
+                            connected && res.connected
+                              ? 'Supabase client and server database connections verified.'
+                              : connected
+                              ? 'Server connected to Supabase PostgreSQL.'
+                              : 'Supabase is currently not active on the server. Local fallback store remains active.',
+                        });
+                        return;
+                      }
+                    }
+                  }
                   setActionMessage({
-                    type: res.firestoreReachable ? 'ok' : 'err',
-                    text: res.firestoreReachable
-                      ? 'Cloud database connection verified.'
-                      : 'Cloud database is currently on standby. Local records remain active.',
+                    type: res.connected ? 'ok' : 'err',
+                    text: res.connected
+                      ? 'Supabase connection verified.'
+                      : res.message || 'Supabase is currently on standby. Local records remain active.',
                   });
                 }}
-                onSyncFirestoreDefaults={handleSyncFirestoreDefaults}
-                syncingFirestore={syncingFirestore}
+                onSyncDefaults={handleSyncDatabaseDefaults}
+                syncingDefaults={syncingDefaults}
               />
             ) : activeTab === 'offers' ? (
               <div className="space-y-5">
