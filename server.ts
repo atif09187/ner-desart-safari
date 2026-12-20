@@ -137,6 +137,16 @@ function loadProdIndexHtml(distDir: string): string | null {
 export async function createApp(options?: { serverless?: boolean }): Promise<Express> {
   const app = express();
   const isServerless = Boolean(options?.serverless || process.env.VERCEL);
+  if (!isServerless && typeof process.loadEnvFile === 'function') {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (fs.existsSync(envPath)) {
+      try {
+        process.loadEnvFile(envPath);
+      } catch {
+        // Ignore unreadable optional .env
+      }
+    }
+  }
   const isProd = process.env.NODE_ENV === 'production' || isServerless;
 
   app.disable('x-powered-by');
