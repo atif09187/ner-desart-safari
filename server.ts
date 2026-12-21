@@ -6,6 +6,7 @@ import { getRouteSeoMeta, RouteSeoOptions } from './src/seo/route-seo.ts';
 import { CONTACT_CONFIG } from './src/config/contact-config.ts';
 import { SAFARI_PACKAGES } from './src/config/package-data.ts';
 import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from './src/lib/site-url.ts';
+import { getFirebaseAdminDiagnostics } from './src/server/firebase-admin.ts';
 import { initializePersistenceStore, registerOfferApiRoutes } from './src/server/offers-service.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -177,20 +178,17 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
 
   await initializePersistenceStore();
   app.get('/api/health', (_req, res) => {
-    const firebaseConfigured = Boolean(
-      (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim()
-    );
-    const firestoreServerSyncConfigured = Boolean(
-      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
-        ((process.env.FIREBASE_CLIENT_EMAIL || '').trim() &&
-          (process.env.FIREBASE_PRIVATE_KEY || '').trim() &&
-          firebaseConfigured)
-    );
+    const diag = getFirebaseAdminDiagnostics();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json({
       ok: true,
       runtime: isServerless ? 'vercel' : 'node',
-      firebaseConfigured,
-      firestoreServerSyncConfigured,
+      firebaseConfigured: diag.projectIdConfigured,
+      firestoreServerSyncConfigured: diag.credentialsPresent && diag.lastErrorCode === null,
+      firestoreReady: diag.firestoreReady,
+      credentialSource: diag.credentialSource,
+      databaseId: diag.databaseId,
+      firestoreErrorCode: diag.firestoreReady ? null : diag.lastErrorCode,
     });
   });
   registerOfferApiRoutes(app);

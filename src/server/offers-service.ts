@@ -9,11 +9,25 @@ import { GALLERY_LIST } from '../config/image-config.ts';
 import { CONFIGURED_OFFERS } from '../config/website-config.ts';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
+  getFirebaseAdminDiagnostics,
   getFirebaseAdminFirestore,
   hasFirebaseServerCredentials,
   isFirebaseTokenVerificationConfigured,
   verifyFirebaseAdminToken,
 } from './firebase-admin.ts';
+import {
+  deleteScratchRewardInFirestore,
+  findScratchCouponInFirestore,
+  getScratchAdminOverviewFromFirestore,
+  getScratchPublicStateFromFirestore,
+  getScratchRewardsFromFirestore,
+  getScratchSettingsFromFirestore,
+  redeemScratchCouponInFirestore,
+  revealScratchRewardInFirestore,
+  ScratchServiceError,
+  updateScratchSettingsInFirestore,
+  upsertScratchRewardInFirestore,
+} from './firestore-scratch.ts';
 import {
   commitFirestoreOps,
   computeStoreFirestoreDiff,
@@ -226,13 +240,231 @@ function broadcastOffersUpdated() {
   emitOffersUpdatedEvent();
 }
 
+function safeDeepClone<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return JSON.parse(
+      JSON.stringify(value, (_k, v) => {
+        if (v && typeof v === 'object' && typeof (v as { toDate?: unknown }).toDate === 'function') {
+          try {
+            return (v as { toDate: () => Date }).toDate().toISOString();
+          } catch {
+            return null;
+          }
+        }
+        if (typeof v === 'bigint') return Number(v);
+        return v;
+      })
+    ) as T;
+  }
+}
+
+function safeGetBody(req: Request): Record<string, unknown> {
+  const raw = (req as { body?: unknown }).body;
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+}
+
+function requireScratchFirestoreDb(): Firestore {
+  const db = getFirebaseAdminFirestore();
+  if (!db) {
+    const diag = getFirebaseAdminDiagnostics();
+    console.error(
+      `[ScratchAPI] Firestore unavailable code=${diag.lastErrorCode || 'unknown'} source=${diag.credentialSource} db=${diag.databaseId} projectIdConfigured=${diag.projectIdConfigured}`
+    );
+    throw new ScratchServiceError(
+      'Scratch reward service is temporarily unavailable because Cloud Firestore is not connected. Please verify Firebase Admin environment variables and redeploy.',
+      503,
+      diag.lastErrorCode || 'firestore_unavailable'
+    );
+  }
+  return db;
+}
+
+function logScratchApiError(req: Request, endpoint: string, err: unknown): string {
+  const requestId =
+    String(req.headers['x-vercel-id'] || '').trim() ||
+    `scr_${crypto.randomBytes(6).toString('hex')}`;
+  const errObj = err as { name?: string; code?: string | number; message?: string; statusCode?: number; stack?: string } | null;
+  const diag = getFirebaseAdminDiagnostics();
+  console.error(
+    JSON.stringify({
+      tag: 'ScratchAPIError',
+      requestId,
+      endpoint,
+      method: req.method,
+      statusCode: resolveErrorHttpStatus(err, 500),
+      errorName: errObj?.name || typeof err,
+      errorCode: errObj?.code ?? null,
+      errorMessage: String(errObj?.message || err || 'unknown').slice(0, 500),
+      firestoreReady: diag.firestoreReady,
+      credentialSource: diag.credentialSource,
+      projectIdConfigured: diag.projectIdConfigured,
+      databaseId: diag.databaseId,
+      firebaseErrorCode: diag.lastErrorCode,
+    })
+  );
+  return requestId;
+}
+
+function classifyFirestoreErrorForScratch(err: unknown): {
+  status: number;
+  code: string;
+  message: string;
+} | null {
+  const errObj = err as { code?: unknown; message?: unknown } | null;
+  if (!errObj) return null;
+  const rawCode = errObj.code;
+  const numericCode =
+    typeof rawCode === 'number'
+      ? rawCode
+      : typeof rawCode === 'string' && /^\d+$/.test(rawCode.trim())
+        ? Number(rawCode.trim())
+        : null;
+  const stringCode = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  const msg = String(errObj.message || '');
+
+  if (numericCode === 5 || stringCode === 'NOT_FOUND' || /\b5 NOT_FOUND\b/i.test(msg)) {
+    return {
+      status: 503,
+      code: 'firestore_database_not_found',
+      message:
+        'Configured Cloud Firestore database was not found. Please verify FIREBASE_DATABASE_ID matches your Firebase project and that Firestore is enabled.',
+    };
+  }
+  if (
+    numericCode === 7 ||
+    stringCode === 'PERMISSION_DENIED' ||
+    /\b7 PERMISSION_DENIED\b/i.test(msg)
+  ) {
+    return {
+      status: 503,
+      code: 'firestore_permission_denied',
+      message:
+        'Firebase Admin service account does not have permission to access Cloud Firestore. Check IAM roles and Firestore API enablement.',
+    };
+  }
+  if (
+    numericCode === 16 ||
+    stringCode === 'UNAUTHENTICATED' ||
+    /\b16 UNAUTHENTICATED\b/i.test(msg) ||
+    /invalid[_\s-]?grant|decoder routines|ERR_OSSL_/i.test(msg)
+  ) {
+    return {
+      status: 503,
+      code: 'firestore_unauthenticated',
+      message:
+        'Firebase Admin credentials were rejected or invalid. Please regenerate and update FIREBASE_SERVICE_ACCOUNT_JSON (or private key) in environment variables.',
+    };
+  }
+  if (
+    numericCode === 9 ||
+    stringCode === 'FAILED_PRECONDITION' ||
+    /\b9 FAILED_PRECONDITION\b/i.test(msg)
+  ) {
+    return {
+      status: 503,
+      code: 'firestore_failed_precondition',
+      message:
+        'Cloud Firestore precondition failed. Verify Firestore is in Native mode and required indexes are ready.',
+    };
+  }
+  if (numericCode === 8 || stringCode === 'RESOURCE_EXHAUSTED') {
+    return {
+      status: 429,
+      code: 'firestore_quota_exceeded',
+      message: 'Cloud Firestore quota temporarily exceeded. Please try again shortly.',
+    };
+  }
+  if (numericCode === 14 || stringCode === 'UNAVAILABLE') {
+    return {
+      status: 503,
+      code: 'firestore_unavailable',
+      message: 'Cloud Firestore is temporarily unavailable. Please try again.',
+    };
+  }
+  if (numericCode === 4 || stringCode === 'DEADLINE_EXCEEDED') {
+    return {
+      status: 504,
+      code: 'firestore_timeout',
+      message: 'Cloud Firestore request timed out. Please try again.',
+    };
+  }
+  if (numericCode === 10 || stringCode === 'ABORTED') {
+    return {
+      status: 409,
+      code: 'firestore_transaction_aborted',
+      message: 'Scratch reward request conflicted with another update. Please try again.',
+    };
+  }
+  if (numericCode === 6 || stringCode === 'ALREADY_EXISTS') {
+    return {
+      status: 409,
+      code: 'firestore_already_exists',
+      message: 'A conflicting scratch reward record already exists. Please retry.',
+    };
+  }
+  if (numericCode === 3 || stringCode === 'INVALID_ARGUMENT') {
+    return {
+      status: 400,
+      code: 'firestore_invalid_argument',
+      message: 'Invalid Cloud Firestore query or data format.',
+    };
+  }
+  return null;
+}
+
+function sendScratchJsonError(res: Response, req: Request, endpoint: string, err: unknown, fallbackStatus: number) {
+  const requestId = logScratchApiError(req, endpoint, err);
+  const isScratchErr = err instanceof ScratchServiceError;
+  const firestoreClassified = isScratchErr ? null : classifyFirestoreErrorForScratch(err);
+
+  const status = isScratchErr
+    ? err.statusCode
+    : firestoreClassified
+      ? firestoreClassified.status
+      : resolveErrorHttpStatus(err, fallbackStatus);
+  const code = isScratchErr
+    ? err.code
+    : firestoreClassified
+      ? firestoreClassified.code
+      : typeof (err as { code?: unknown } | null)?.code === 'string'
+        ? String((err as { code: string }).code)
+        : 'scratch_request_failed';
+  const message = isScratchErr
+    ? err.message
+    : firestoreClassified
+      ? firestoreClassified.message
+      : sanitizeServerErrorMessage(err, 'Unable to process scratch reward request. Please try again.');
+
+  if (!res.headersSent) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.status(status).json({
+      error: message,
+      code,
+      requestId,
+    });
+  }
+}
+
 function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = async (): Promise<T> => {
     inStoreLock = true;
     const isRemote = storageMode === 'firestore';
     const prevSnapshot =
       isRemote && committedStore
-        ? (structuredClone(committedStore) as LocalOffersStore)
+        ? (safeDeepClone(committedStore) as LocalOffersStore)
         : null;
     pendingStore = null;
     pendingBroadcast = false;
@@ -624,14 +856,14 @@ export async function initializePersistenceStore(forceRefresh = false): Promise<
 function readLocalStore(): LocalOffersStore {
   if (storageMode === 'firestore' && committedStore) {
     const source = inStoreLock && pendingStore ? pendingStore : committedStore;
-    return structuredClone(source) as LocalOffersStore;
+    return safeDeepClone(source) as LocalOffersStore;
   }
   return readLocalFallbackFile();
 }
 
 function writeLocalStore(store: LocalOffersStore) {
   if (storageMode === 'firestore') {
-    pendingStore = structuredClone(store) as LocalOffersStore;
+    pendingStore = safeDeepClone(store) as LocalOffersStore;
     return;
   }
   fs.mkdirSync(path.dirname(STORE_FILE), { recursive: true });
@@ -1063,11 +1295,12 @@ function sanitizeVisitorKey(raw: unknown): string | null {
 
 function resolveVisitorKey(req: Request, res?: Response, explicit?: unknown): string {
   const cookies = parseCookies(req.headers.cookie);
+  const body = safeGetBody(req);
   const cookieKey = sanitizeVisitorKey(cookies['ddst_vid']);
-  const explicitKey = sanitizeVisitorKey(explicit ?? req.body?.visitorKey ?? req.query?.visitorKey);
+  const explicitKey = sanitizeVisitorKey(explicit ?? body.visitorKey ?? req.query?.visitorKey);
   const chosen = cookieKey || explicitKey || `v_${crypto.randomBytes(16).toString('hex')}`;
 
-  if (res && cookieKey !== chosen) {
+  if (res && !res.headersSent && cookieKey !== chosen) {
     const secureSuffix = isSecureRequest(req) ? '; Secure' : '';
     res.setHeader(
       'Set-Cookie',
@@ -1469,68 +1702,28 @@ export async function deleteOfferRecord(offerId: string): Promise<void> {
 // ============================================================================
 
 export async function getScratchSettings(): Promise<ScratchSettings> {
-  const store = readLocalStore();
-  return store.scratchSettings || defaultScratchSettings();
+  const db = requireScratchFirestoreDb();
+  return getScratchSettingsFromFirestore(db, defaultScratchSettings(), defaultScratchRewards());
 }
 
 export async function updateScratchSettings(
   payload: Partial<ScratchSettings>,
-  adminUserId?: string
+  _adminUserId?: string
 ): Promise<ScratchSettings> {
-  const current = await getScratchSettings();
-  const next: ScratchSettings = {
-    isEnabled:
-      typeof payload.isEnabled === 'boolean' ? payload.isEnabled : current.isEnabled,
-    popupDelaySeconds: Math.min(
-      60,
-      Math.max(
-        0,
-        Math.round(
-          payload.popupDelaySeconds !== undefined
-            ? Number(payload.popupDelaySeconds)
-            : current.popupDelaySeconds
-        )
-      )
-    ),
-    expiryMinutes: Math.min(
-      1440,
-      Math.max(
-        1,
-        Math.round(
-          payload.expiryMinutes !== undefined
-            ? Number(payload.expiryMinutes)
-            : current.expiryMinutes
-        )
-      )
-    ),
-    dailyScratchLimit: Math.min(
-      20,
-      Math.max(
-        1,
-        Math.round(
-          payload.dailyScratchLimit !== undefined
-            ? Number(payload.dailyScratchLimit)
-            : current.dailyScratchLimit
-        )
-      )
-    ),
-    soundEnabled:
-      typeof payload.soundEnabled === 'boolean' ? payload.soundEnabled : current.soundEnabled,
-    updatedAt: new Date().toISOString(),
-  };
-
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    store.scratchSettings = next;
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-    return next;
-  });
+  const db = requireScratchFirestoreDb();
+  const next = await updateScratchSettingsInFirestore(
+    db,
+    payload,
+    defaultScratchSettings(),
+    defaultScratchRewards()
+  );
+  broadcastOffersUpdated();
+  return next;
 }
 
 export async function getScratchRewardsAdmin(): Promise<ScratchReward[]> {
-  const store = readLocalStore();
-  return [...store.scratchRewards].sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
+  const db = requireScratchFirestoreDb();
+  return getScratchRewardsFromFirestore(db, defaultScratchSettings(), defaultScratchRewards());
 }
 
 function validateScratchRewardPayload(
@@ -1539,7 +1732,7 @@ function validateScratchRewardPayload(
 ): ScratchReward {
   const title = typeof raw.title === 'string' ? raw.title.trim() : existing?.title || '';
   if (title.length < 2 || title.length > 120) {
-    throw new Error('Reward title must be between 2 and 120 characters.');
+    throw new ScratchServiceError('Reward title must be between 2 and 120 characters.', 400, 'invalid_title');
   }
   const badge =
     typeof raw.badge === 'string' && raw.badge.trim()
@@ -1552,25 +1745,28 @@ function validateScratchRewardPayload(
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '');
   if (couponCode.length < 3 || couponCode.length > 32) {
-    throw new Error('Coupon code must be 3 to 32 alphanumeric characters.');
+    throw new ScratchServiceError('Coupon code must be 3 to 32 alphanumeric characters.', 400, 'invalid_coupon_code');
   }
 
   const discountAed = Math.round(Number(raw.discountAed ?? existing?.discountAed ?? 0));
   if (!Number.isFinite(discountAed) || discountAed < 1 || discountAed > 5000) {
-    throw new Error('Fixed AED discount must be between 1 and 5000.');
+    throw new ScratchServiceError('Fixed AED discount must be between 1 and 5000.', 400, 'invalid_discount');
   }
 
-  const weight = Math.min(1000, Math.max(1, Math.round(Number(raw.weight ?? existing?.weight ?? 25))));
+  const rawWeight = Number(raw.weight ?? existing?.weight ?? 25);
+  const weight = Number.isFinite(rawWeight) ? Math.min(1000, Math.max(1, Math.round(rawWeight))) : 25;
   const eligiblePackageIds = Array.isArray(raw.eligiblePackageIds)
     ? raw.eligiblePackageIds.map(String).filter(Boolean)
     : existing?.eligiblePackageIds || [];
 
   const isActive = typeof raw.isActive === 'boolean' ? raw.isActive : existing?.isActive ?? true;
+  const rawMaxUses = Number(raw.maxTotalUses);
   const maxTotalUses =
-    raw.maxTotalUses === '' || raw.maxTotalUses === null || raw.maxTotalUses === undefined
+    raw.maxTotalUses === '' || raw.maxTotalUses === null || raw.maxTotalUses === undefined || !Number.isFinite(rawMaxUses)
       ? null
-      : Math.max(1, Math.round(Number(raw.maxTotalUses)));
-  const sortOrder = Math.max(0, Math.round(Number(raw.sortOrder ?? existing?.sortOrder ?? 100)));
+      : Math.max(1, Math.round(rawMaxUses));
+  const rawSort = Number(raw.sortOrder ?? existing?.sortOrder ?? 100);
+  const sortOrder = Number.isFinite(rawSort) ? Math.max(0, Math.round(rawSort)) : 100;
   const nowIso = new Date().toISOString();
 
   return {
@@ -1593,189 +1789,56 @@ function validateScratchRewardPayload(
 export async function upsertScratchReward(
   payload: Record<string, unknown>,
   existingId?: string,
-  adminUserId?: string
+  _adminUserId?: string
 ): Promise<ScratchReward> {
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    const existing = existingId
-      ? store.scratchRewards.find((r) => r.id === existingId)
-      : undefined;
-    if (existingId && !existing) throw new Error('Scratch reward not found.');
-
-    const validated = validateScratchRewardPayload(payload, existing);
-    const collision = store.scratchRewards.find(
-      (r) => r.id !== validated.id && r.couponCode.toUpperCase() === validated.couponCode
-    );
-    if (collision) {
-      throw new Error(`Coupon code "${validated.couponCode}" is already used by "${collision.title}".`);
+  const db = requireScratchFirestoreDb();
+  let existing: ScratchReward | undefined;
+  if (existingId) {
+    const all = await getScratchRewardsFromFirestore(db, defaultScratchSettings(), defaultScratchRewards());
+    existing = all.find((r) => r.id === existingId);
+    if (!existing) {
+      throw new ScratchServiceError('Scratch reward not found.', 404, 'reward_not_found');
     }
-
-    if (existing) {
-      store.scratchRewards = store.scratchRewards.map((r) =>
-        r.id === validated.id ? validated : r
-      );
-    } else {
-      store.scratchRewards.push(validated);
-    }
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-    return validated;
-  });
+  }
+  const validated = validateScratchRewardPayload(payload, existing);
+  const saved = await upsertScratchRewardInFirestore(db, validated, existingId);
+  broadcastOffersUpdated();
+  return saved;
 }
 
 export async function deleteScratchReward(rewardId: string): Promise<void> {
-  await withStoreLock(async () => {
-    const store = readLocalStore();
-    const hasRedemptions = store.scratchRedemptions.some((r) => r.rewardId === rewardId);
-    if (hasRedemptions) {
-      store.scratchRewards = store.scratchRewards.map((r) =>
-        r.id === rewardId ? { ...r, isActive: false, updatedAt: new Date().toISOString() } : r
-      );
-    } else {
-      store.scratchRewards = store.scratchRewards.filter((r) => r.id !== rewardId);
-    }
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-  });
+  const db = requireScratchFirestoreDb();
+  await deleteScratchRewardInFirestore(db, rewardId);
+  broadcastOffersUpdated();
 }
 
 export async function getScratchPublicState(visitorKey: string): Promise<ScratchPublicState> {
+  const db = requireScratchFirestoreDb();
   const cleanKey = sanitizeVisitorKey(visitorKey) || 'server_anonymous';
-  const dubaiDate = getDubaiDateIso();
-  const nowMs = Date.now();
-  const settings = await getScratchSettings();
-
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    let mutated = false;
-    for (const c of store.scratchClaims) {
-      if (c.status === 'active' && Date.parse(c.expiresAt) <= nowMs) {
-        c.status = 'expired';
-        mutated = true;
-      }
-    }
-    if (mutated) {
-      writeLocalStore(store);
-    }
-
-    const activeClaim =
-      store.scratchClaims.find(
-        (c) =>
-          c.visitorKey === cleanKey &&
-          c.status === 'active' &&
-          Date.parse(c.expiresAt) > nowMs
-      ) || null;
-    const scratchesToday = store.scratchClaims.filter(
-      (c) => c.visitorKey === cleanKey && c.dubaiDate === dubaiDate
-    ).length;
-    const remainingScratchesToday = Math.max(0, settings.dailyScratchLimit - scratchesToday);
-    const hasActiveReward = store.scratchRewards.some(
-      (r) =>
-        r.isActive && (r.maxTotalUses === null || r.currentUses < r.maxTotalUses)
-    );
-
-    return {
-      settings,
-      activeClaim,
-      scratchesToday,
-      remainingScratchesToday,
-      canScratch: Boolean(
-        settings.isEnabled && !activeClaim && remainingScratchesToday > 0 && hasActiveReward
-      ),
-      serverNowMs: nowMs,
-      dubaiDate,
-    };
-  });
+  return getScratchPublicStateFromFirestore(
+    db,
+    cleanKey,
+    defaultScratchSettings(),
+    defaultScratchRewards()
+  );
 }
 
 export async function revealScratchReward(visitorKey: string): Promise<ScratchPublicState> {
+  const db = requireScratchFirestoreDb();
   const cleanKey = sanitizeVisitorKey(visitorKey);
   if (!cleanKey) {
-    throw new Error('Valid visitor session is required to reveal a scratch reward.');
+    throw new ScratchServiceError(
+      'Valid visitor session is required to reveal a scratch reward.',
+      400,
+      'invalid_visitor_key'
+    );
   }
-
-  await withStoreLock(async () => {
-    const store = readLocalStore();
-    const settings = store.scratchSettings || defaultScratchSettings();
-    if (!settings.isEnabled) {
-      throw new Error('Scratch & Win rewards are currently paused.');
-    }
-
-    const nowMs = Date.now();
-    const dubaiDate = getDubaiDateIso(new Date(nowMs));
-
-    for (const c of store.scratchClaims) {
-      if (c.status === 'active' && Date.parse(c.expiresAt) <= nowMs) {
-        c.status = 'expired';
-      }
-    }
-
-    const existingActive = store.scratchClaims.find(
-      (c) => c.visitorKey === cleanKey && c.status === 'active' && Date.parse(c.expiresAt) > nowMs
-    );
-    if (existingActive) {
-      writeLocalStore(store);
-      return;
-    }
-
-    const scratchesToday = store.scratchClaims.filter(
-      (c) => c.visitorKey === cleanKey && c.dubaiDate === dubaiDate
-    ).length;
-    if (scratchesToday >= settings.dailyScratchLimit) {
-      throw new Error(
-        `Daily scratch limit (${settings.dailyScratchLimit}) reached for today. Come back tomorrow!`
-      );
-    }
-
-    const pool = store.scratchRewards.filter(
-      (r) => r.isActive && (r.maxTotalUses === null || r.currentUses < r.maxTotalUses)
-    );
-    if (pool.length === 0) {
-      throw new Error('No active scratch rewards are available right now.');
-    }
-
-    const totalWeight = pool.reduce((sum, r) => sum + Math.max(1, r.weight), 0);
-    let pick = crypto.randomInt(1, totalWeight + 1);
-    let chosen = pool[0];
-    for (const candidate of pool) {
-      pick -= Math.max(1, candidate.weight);
-      if (pick <= 0) {
-        chosen = candidate;
-        break;
-      }
-    }
-
-    const uniqueSuffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-    const uniqueCode = `${chosen.couponCode.toUpperCase()}-${uniqueSuffix}`;
-    const revealedAt = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + settings.expiryMinutes * 60_000).toISOString();
-
-    const newClaim: ScratchClaim = {
-      id: crypto.randomUUID(),
-      visitorKey: cleanKey,
-      rewardId: chosen.id,
-      title: chosen.title,
-      badge: chosen.badge,
-      baseCouponCode: chosen.couponCode.toUpperCase(),
-      uniqueCode,
-      discountAed: chosen.discountAed,
-      eligiblePackageIds: [...chosen.eligiblePackageIds],
-      dubaiDate,
-      revealedAt,
-      expiresAt,
-      status: 'active',
-      bookingReference: null,
-      redeemedAt: null,
-    };
-
-    store.scratchClaims.unshift(newClaim);
-    if (store.scratchClaims.length > 5000) {
-      store.scratchClaims = store.scratchClaims.slice(0, 5000);
-    }
-    writeLocalStore(store);
-  });
-
-  return getScratchPublicState(cleanKey);
+  return revealScratchRewardInFirestore(
+    db,
+    cleanKey,
+    defaultScratchSettings(),
+    defaultScratchRewards()
+  );
 }
 
 interface ResolvedScratchMatch {
@@ -1793,127 +1856,45 @@ async function resolveScratchCouponMatch(
     return { offer: null, claim: null, reward: null, errorReason: null };
   }
 
-  const nowMs = Date.now();
+  const db = getFirebaseAdminFirestore();
+  if (!db) {
+    return { offer: null, claim: null, reward: null, errorReason: null };
+  }
 
-  // Local store fallback
-  const store = readLocalStore();
-  const claimByUnique = store.scratchClaims.find(
-    (c) => c.uniqueCode.toUpperCase() === cleanCoupon
-  );
-  if (claimByUnique) {
-    if (claimByUnique.status === 'redeemed') {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward: null,
-        errorReason: 'This scratch coupon has already been redeemed.',
-      };
-    }
-    if (claimByUnique.status === 'expired' || Date.parse(claimByUnique.expiresAt) <= nowMs) {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward: null,
-        errorReason: 'Your 10-minute scratch coupon has expired and can no longer be applied.',
-      };
-    }
-    const reward = store.scratchRewards.find((r) => r.id === claimByUnique.rewardId) || null;
-    if (!reward || !reward.isActive) {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward,
-        errorReason: 'This scratch coupon is currently disabled by the operator.',
-      };
-    }
-    if (reward.maxTotalUses !== null && reward.currentUses >= reward.maxTotalUses) {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward,
-        errorReason: 'This scratch coupon has reached its maximum total redemptions.',
-      };
-    }
+  const found = await findScratchCouponInFirestore(db, cleanCoupon, visitorKey);
+  if (found.errorReason || !found.reward) {
     return {
-      offer: buildOfferFromScratchData({
-        id: reward.id,
-        title: reward.title,
-        badge: reward.badge,
-        couponCode: claimByUnique.uniqueCode,
-        discountAed: reward.discountAed,
-        eligiblePackageIds: reward.eligiblePackageIds,
-        expiresAt: claimByUnique.expiresAt,
-      }),
-      claim: claimByUnique,
-      reward,
-      errorReason: null,
+      offer: null,
+      claim: found.claim,
+      reward: found.reward,
+      errorReason: found.errorReason,
     };
   }
 
-  const reward = store.scratchRewards.find((r) => r.couponCode.toUpperCase() === cleanCoupon);
-  if (reward) {
-    if (!reward.isActive) {
-      return {
-        offer: null,
-        claim: null,
-        reward,
-        errorReason: `Coupon "${cleanCoupon}" is currently inactive.`,
-      };
-    }
-    if (reward.maxTotalUses !== null && reward.currentUses >= reward.maxTotalUses) {
-      return {
-        offer: null,
-        claim: null,
-        reward,
-        errorReason: `Coupon "${cleanCoupon}" has reached its redemption cap.`,
-      };
-    }
-    const activeClaim = visitorKey
-      ? store.scratchClaims.find(
-          (c) =>
-            c.visitorKey === visitorKey &&
-            c.rewardId === reward.id &&
-            c.status === 'active' &&
-            Date.parse(c.expiresAt) > nowMs
-        ) || null
-      : null;
-
-    return {
-      offer: buildOfferFromScratchData({
-        id: reward.id,
-        title: reward.title,
-        badge: reward.badge,
-        couponCode: reward.couponCode,
-        discountAed: reward.discountAed,
-        eligiblePackageIds: reward.eligiblePackageIds,
-        expiresAt: activeClaim?.expiresAt || null,
-      }),
-      claim: activeClaim,
-      reward,
-      errorReason: null,
-    };
-  }
-
-  return { offer: null, claim: null, reward: null, errorReason: null };
+  return {
+    offer: buildOfferFromScratchData({
+      id: found.reward.id,
+      title: found.reward.title,
+      badge: found.reward.badge,
+      couponCode: found.claim?.uniqueCode || found.reward.couponCode,
+      discountAed: found.reward.discountAed,
+      eligiblePackageIds: found.reward.eligiblePackageIds,
+      expiresAt: found.claim?.expiresAt || null,
+    }),
+    claim: found.claim,
+    reward: found.reward,
+    errorReason: null,
+  };
 }
 
 export async function getScratchAdminOverview(): Promise<ScratchAdminOverview> {
-  const settings = await getScratchSettings();
-  const rewards = await getScratchRewardsAdmin();
-  const dubaiDate = getDubaiDateIso();
-
-  const store = readLocalStore();
-  return {
-    settings,
-    rewards,
-    redemptions: store.scratchRedemptions.slice(0, 100).map((r) => ({
-      ...r,
-      customerIdentifier: maskIdentifier(r.customerIdentifier),
-      customerEmail: r.customerEmail ? maskIdentifier(r.customerEmail) : null,
-    })),
-    claimsCountToday: store.scratchClaims.filter((c) => c.dubaiDate === dubaiDate).length,
-    dubaiDate,
-  };
+  const db = requireScratchFirestoreDb();
+  return getScratchAdminOverviewFromFirestore(
+    db,
+    defaultScratchSettings(),
+    defaultScratchRewards(),
+    maskIdentifier
+  );
 }
 
 // ============================================================================
@@ -2146,122 +2127,57 @@ export async function redeemOfferServerSide(params: {
     throw new Error(validation.reason || 'Selected offer or coupon is no longer eligible.');
   }
 
-  // Handle Scratch & Win coupon atomic redemption cleanly
+  // Handle Scratch & Win coupon atomic redemption exclusively via Cloud Firestore transaction
   if (validation.appliedOffer.id.startsWith('scratch:')) {
+    const db = requireScratchFirestoreDb();
     const scratchMatch = await resolveScratchCouponMatch(cleanCoupon, params.visitorKey);
     if (scratchMatch.errorReason || !scratchMatch.reward) {
-      throw new Error(scratchMatch.errorReason || 'Scratch coupon is no longer valid.');
+      throw new ScratchServiceError(
+        scratchMatch.errorReason || 'Scratch coupon is no longer valid.',
+        409,
+        'scratch_coupon_invalid'
+      );
     }
 
-    const reward = scratchMatch.reward;
-    const claim = scratchMatch.claim;
+    const scratchRecord = await redeemScratchCouponInFirestore(db, {
+      idempotencyKey: params.idempotencyKey,
+      rewardId: scratchMatch.reward.id,
+      claimId: scratchMatch.claim?.id || null,
+      couponCode: cleanCoupon || scratchMatch.reward.couponCode,
+      bookingReference: bookingRef,
+      customerIdentifier: customerId,
+      customerEmail: params.customerEmail?.trim().toLowerCase() || null,
+      packageId: params.packageId,
+      travelDate: params.travelDate,
+      adults: Math.max(1, Math.floor(params.adults)),
+      children: Math.max(0, Math.floor(params.children || 0)),
+      originalAmountAed: validation.baselineTotalAed,
+      discountAmountAed: validation.savingsAed,
+      finalAmountAed: validation.finalTotalAed,
+    });
+    broadcastOffersUpdated();
 
-    return withStoreLock(async () => {
-      const store = readLocalStore();
-      const nowMs = Date.now();
-
-      if (store.scratchRedemptions.some((r) => r.bookingReference === bookingRef && r.status === 'applied')) {
-        throw new Error(`Duplicate coupon redemption rejected for booking reference ${bookingRef}.`);
-      }
-
-      if (
-        store.scratchRedemptions.some(
-          (r) =>
-            r.rewardId === reward.id &&
-            r.customerIdentifier === customerId &&
-            r.status === 'applied'
-        )
-      ) {
-        throw new Error('This promotional coupon has already been redeemed for your contact details.');
-      }
-
-      const rwIdx = store.scratchRewards.findIndex((r) => r.id === reward.id);
-      if (rwIdx === -1) throw new Error('Scratch reward not found.');
-      const currentReward = store.scratchRewards[rwIdx];
-      if (!currentReward.isActive) {
-        throw new Error('This scratch coupon is no longer active.');
-      }
-      if (
-        currentReward.maxTotalUses !== null &&
-        currentReward.currentUses >= currentReward.maxTotalUses
-      ) {
-        throw new Error('This scratch coupon has reached its maximum redemption limit.');
-      }
-
-      if (claim) {
-        const claimIdx = store.scratchClaims.findIndex((c) => c.id === claim.id);
-        if (claimIdx === -1) throw new Error('Scratch coupon claim not found.');
-        const currentClaim = store.scratchClaims[claimIdx];
-        if (currentClaim.status !== 'active') {
-          throw new Error('This scratch coupon has already been redeemed or expired.');
-        }
-        if (Date.parse(currentClaim.expiresAt) <= nowMs) {
-          currentClaim.status = 'expired';
-          writeLocalStore(store);
-          throw new Error('Your 10-minute scratch coupon has expired.');
-        }
-        currentClaim.status = 'redeemed';
-        currentClaim.bookingReference = bookingRef;
-        currentClaim.redeemedAt = new Date(nowMs).toISOString();
-      }
-
-      const scratchRecord: ScratchRedemptionRecord = {
-        id: params.idempotencyKey || crypto.randomUUID(),
-        claimId: claim?.id || null,
-        rewardId: currentReward.id,
-        rewardTitle: currentReward.title,
-        couponCode: cleanCoupon || currentReward.couponCode,
+    return {
+      validation,
+      redemption: {
+        id: scratchRecord.id,
+        offerId: validation.appliedOffer!.id,
+        offerTitle: scratchRecord.rewardTitle,
+        couponCode: scratchRecord.couponCode,
         bookingReference: bookingRef,
         customerIdentifier: customerId,
-        customerEmail: params.customerEmail?.trim().toLowerCase() || null,
+        customerEmail: scratchRecord.customerEmail,
         packageId: params.packageId,
         travelDate: params.travelDate,
-        adults: Math.max(1, Math.floor(params.adults)),
-        children: Math.max(0, Math.floor(params.children || 0)),
+        adults: scratchRecord.adults,
+        children: scratchRecord.children,
         originalAmountAed: validation.baselineTotalAed,
         discountAmountAed: validation.savingsAed,
         finalAmountAed: validation.finalTotalAed,
         status: 'applied',
-        redeemedAt: new Date(nowMs).toISOString(),
-      };
-
-      store.scratchRewards[rwIdx] = {
-        ...currentReward,
-        currentUses: currentReward.currentUses + 1,
-        updatedAt: new Date(nowMs).toISOString(),
-      };
-      store.scratchRedemptions.unshift(scratchRecord);
-      appendLocalNotification(store, {
-        type: 'coupon',
-        title: `Coupon ${scratchRecord.couponCode} redeemed`,
-        message: `Booking ${bookingRef} applied -AED ${scratchRecord.discountAmountAed} (${currentReward.title}).`,
-        relatedId: bookingRef,
-      });
-      writeLocalStore(store);
-      broadcastOffersUpdated();
-
-      return {
-        validation,
-        redemption: {
-          id: scratchRecord.id,
-          offerId: validation.appliedOffer!.id,
-          offerTitle: currentReward.title,
-          couponCode: scratchRecord.couponCode,
-          bookingReference: bookingRef,
-          customerIdentifier: customerId,
-          customerEmail: scratchRecord.customerEmail,
-          packageId: params.packageId,
-          travelDate: params.travelDate,
-          adults: scratchRecord.adults,
-          children: scratchRecord.children,
-          originalAmountAed: validation.baselineTotalAed,
-          discountAmountAed: validation.savingsAed,
-          finalAmountAed: validation.finalTotalAed,
-          status: 'applied',
-          redeemedAt: scratchRecord.redeemedAt,
-        },
-      };
-    });
+        redeemedAt: scratchRecord.redeemedAt,
+      },
+    };
   }
 
   if (validation.appliedOffer.id !== params.offerId && params.offerId) {
@@ -2623,6 +2539,9 @@ export function clearAdminAuthRateLimit(clientIp: string, email?: string): void 
 }
 
 export function resolveErrorHttpStatus(err: unknown, fallback: number): number {
+  if (err instanceof ScratchServiceError) {
+    return err.statusCode;
+  }
   if (err instanceof FirestorePersistenceError) {
     return err.statusCode;
   }
@@ -3250,35 +3169,40 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     try {
       const visitorKey = resolveVisitorKey(req, res, req.query?.visitorKey);
       const state = await getScratchPublicState(visitorKey);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.json(state);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/scratch/state', err, 500);
     }
   });
 
   app.post('/api/scratch/reveal', async (req, res) => {
     try {
-      const visitorKey = resolveVisitorKey(req, res, req.body?.visitorKey);
+      const body = safeGetBody(req);
+      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
       const state = await revealScratchReward(visitorKey);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.status(201).json(state);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/scratch/reveal', err, 500);
     }
   });
 
   app.post('/api/scratch/validate', async (req, res) => {
     try {
-      const visitorKey = resolveVisitorKey(req, res, req.body?.visitorKey);
-      const result = await validateOfferSelection({ ...(req.body || {}), visitorKey });
+      const body = safeGetBody(req);
+      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
+      const result = await validateOfferSelection({ ...body, packageId: String(body.packageId || ''), visitorKey });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.json(result);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/scratch/validate', err, 400);
     }
   });
 
   app.post('/api/scratch/redeem', async (req, res) => {
     try {
-      const body = req.body || {};
+      const body = safeGetBody(req);
       const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
       const result = await redeemOfferServerSide({
         offerId: String(body.offerId || ''),
@@ -3296,56 +3220,62 @@ export function registerOfferApiRoutes(app: import('express').Express) {
         idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : undefined,
         visitorKey,
       });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.status(201).json(result);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 409)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/scratch/redeem', err, 409);
     }
   });
 
-  app.get('/api/admin/scratch', requireCoreAdminRead, async (_req, res) => {
+  app.get('/api/admin/scratch', requireCoreAdminRead, async (req, res) => {
     try {
       const overview = await getScratchAdminOverview();
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.json(overview);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/admin/scratch', err, 500);
     }
   });
 
   app.put('/api/admin/scratch/settings', requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
-      const settings = await updateScratchSettings(req.body || {}, admin?.id);
+      const settings = await updateScratchSettings(safeGetBody(req), admin?.id);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.json({ settings });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/admin/scratch/settings', err, 400);
     }
   });
 
   app.post('/api/admin/scratch/rewards', requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = (req as Request & { admin?: AuthenticatedAdmin }).admin;
-      const reward = await upsertScratchReward(req.body || {}, undefined, admin?.id);
+      const reward = await upsertScratchReward(safeGetBody(req), undefined, admin?.id);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.status(201).json({ reward });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/admin/scratch/rewards', err, 400);
     }
   });
 
   app.put('/api/admin/scratch/rewards/:id', requireCoreAdminWrite, async (req, res) => {
     try {
-      const reward = await upsertScratchReward(req.body || {}, req.params.id);
+      const reward = await upsertScratchReward(safeGetBody(req), req.params.id);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.json({ reward });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/admin/scratch/rewards/:id', err, 400);
     }
   });
 
   app.delete('/api/admin/scratch/rewards/:id', requireCoreAdminWrite, async (req, res) => {
     try {
       await deleteScratchReward(req.params.id);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.json({ ok: true });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
+      sendScratchJsonError(res, req, '/api/admin/scratch/rewards/:id', err, 400);
     }
   });
 

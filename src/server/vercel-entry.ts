@@ -1,6 +1,7 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { SAFARI_PACKAGES } from '../config/package-data';
 import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from '../lib/site-url';
+import { getFirebaseAdminDiagnostics } from './firebase-admin';
 import { initializePersistenceStore, registerOfferApiRoutes } from './offers-service';
 
 function escapeXmlAttr(str: string): string {
@@ -50,20 +51,17 @@ async function createVercelApp(): Promise<Express> {
 
   await initializePersistenceStore();
   app.get('/api/health', (_req, res) => {
-    const firebaseConfigured = Boolean(
-      (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim()
-    );
-    const firestoreServerSyncConfigured = Boolean(
-      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
-        ((process.env.FIREBASE_CLIENT_EMAIL || '').trim() &&
-          (process.env.FIREBASE_PRIVATE_KEY || '').trim() &&
-          firebaseConfigured)
-    );
+    const diag = getFirebaseAdminDiagnostics();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json({
       ok: true,
       runtime: 'vercel',
-      firebaseConfigured,
-      firestoreServerSyncConfigured,
+      firebaseConfigured: diag.projectIdConfigured,
+      firestoreServerSyncConfigured: diag.credentialsPresent && diag.lastErrorCode === null,
+      firestoreReady: diag.firestoreReady,
+      credentialSource: diag.credentialSource,
+      databaseId: diag.databaseId,
+      firestoreErrorCode: diag.firestoreReady ? null : diag.lastErrorCode,
     });
   });
   registerOfferApiRoutes(app);
@@ -122,8 +120,23 @@ async function createVercelApp(): Promise<Express> {
 
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(err);
+    const errObj = err as { name?: string; code?: string | number; message?: string } | null;
+    console.error(
+      JSON.stringify({
+        tag: 'VercelExpressError',
+        method: req.method,
+        path: req.path,
+        errorName: errObj?.name || typeof err,
+        errorCode: errObj?.code ?? null,
+        errorMessage: String(errObj?.message || err || 'unknown').slice(0, 500),
+      })
+    );
     if (req.path.startsWith('/api')) {
-      return res.status(500).json({ error: 'Unable to complete the request.' });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.status(500).json({
+        error: 'Unable to complete the request.',
+        code: 'internal_api_error',
+      });
     }
     return next(err);
   });
@@ -147,11 +160,22 @@ export default async function handler(req: Request, res: Response) {
     const app = await getVercelApp();
     return app(req, res);
   } catch (err) {
-    console.error('[api] Serverless handler error:', err instanceof Error ? err.message : 'unknown');
+    const errObj = err as { name?: string; code?: string | number; message?: string } | null;
+    console.error(
+      JSON.stringify({
+        tag: 'VercelHandlerError',
+        method: req?.method || 'UNKNOWN',
+        url: String(req?.url || '').slice(0, 200),
+        errorName: errObj?.name || typeof err,
+        errorCode: errObj?.code ?? null,
+        errorMessage: String(errObj?.message || err || 'unknown').slice(0, 500),
+      })
+    );
     if (!res.headersSent) {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       return res.status(503).json({
         error: 'Database or API temporarily unavailable. Please verify Firebase environment variables and try again.',
+        code: 'serverless_init_failed',
       });
     }
   }
