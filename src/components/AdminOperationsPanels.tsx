@@ -66,7 +66,7 @@ import { formatDubaiDateTimeLabel, getDubaiDateIso } from '../lib/dubai-time';
 import { CustomSelect } from './CustomSelect';
 import { downloadCsvFile, downloadExcelFile } from '../utils/csv-export';
 import { WhatsAppIcon } from './WhatsAppIcon';
-import { subscribeAdminSupportMessages } from '../services/supabase-service';
+import { subscribeAdminSupportMessages } from '../services/firebase-service';
 
 export interface AdminBookingStats {
   totalBookings: number;
@@ -1468,7 +1468,7 @@ export function AdminLiveChatPanel({
     [conversations, selectedConvId]
   );
 
-  // Subscribe to Supabase Realtime support_messages when active
+  // Subscribe to Cloud Firestore real-time support messages when active
   useEffect(() => {
     if (!selectedConvId) {
       setLiveMessages([]);
@@ -3714,7 +3714,7 @@ export function AdminWebsiteSettingsPanel({
                 <span>Cloud Sync Status</span>
               </h3>
               <p className="text-xs text-[#5D554B]">
-                Check live Supabase connectivity and safely initialize missing default records without overwriting existing entries.
+                Check live Firebase Firestore connectivity and safely initialize missing default records without overwriting existing entries.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -3753,7 +3753,7 @@ export function AdminWebsiteSettingsPanel({
                 }`}
               >
                 {databaseStatus.connected
-                  ? 'Connected (Supabase)'
+                  ? 'Connected (Firebase)'
                   : 'Standby (Local storage active)'}
               </p>
             </div>

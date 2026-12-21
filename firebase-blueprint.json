@@ -1,0 +1,437 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin account mapped to Firebase Auth UID with RBAC role.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["super_admin", "offer_admin", "analyst"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["email", "role", "isActive"]
+    },
+    "SiteSettingsDoc": {
+      "title": "SiteSettingsDoc",
+      "description": "Public website settings singleton document.",
+      "type": "object",
+      "properties": {
+        "data": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["data"]
+    },
+    "PromotionSettingsDoc": {
+      "title": "PromotionSettingsDoc",
+      "description": "Homepage promotion section visibility and featured offer pointer.",
+      "type": "object",
+      "properties": {
+        "promoSectionEnabled": { "type": "boolean" },
+        "featuredOfferId": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["promoSectionEnabled"]
+    },
+    "ScratchSettingsDoc": {
+      "title": "ScratchSettingsDoc",
+      "description": "Public scratch card timing and daily limit configuration.",
+      "type": "object",
+      "properties": {
+        "isEnabled": { "type": "boolean" },
+        "popupDelaySeconds": { "type": "number" },
+        "expiryMinutes": { "type": "number" },
+        "dailyScratchLimit": { "type": "number" },
+        "soundEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["isEnabled", "popupDelaySeconds", "expiryMinutes", "dailyScratchLimit"]
+    },
+    "PackageOverride": {
+      "title": "PackageOverride",
+      "description": "Safari package pricing and publication override.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "adultPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "privateVehiclePrice": { "type": "number" },
+        "availability": { "type": "string" },
+        "featured": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "adultPrice", "isPublished", "sortOrder"]
+    },
+    "GalleryAsset": {
+      "title": "GalleryAsset",
+      "description": "Managed public photo gallery item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "src": { "type": "string" },
+        "alt": { "type": "string" },
+        "caption": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "aspect": { "type": "string" },
+        "fallbackGradient": { "type": "string" },
+        "sortOrder": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "src", "isPublished", "sortOrder"]
+    },
+    "Testimonial": {
+      "title": "Testimonial",
+      "description": "Curated customer testimonial shown on landing sections.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerLocation": { "type": "string" },
+        "packageId": { "type": "string" },
+        "packageName": { "type": "string" },
+        "travelDate": { "type": "string" },
+        "rating": { "type": "number" },
+        "quote": { "type": "string" },
+        "sortOrder": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "customerName", "rating", "quote", "isPublished"]
+    },
+    "DynamicOffer": {
+      "title": "DynamicOffer",
+      "description": "Promotional offer and coupon configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "active", "paused", "expired", "archived"] },
+        "isActive": { "type": "boolean" },
+        "couponCode": { "type": "string" },
+        "packageId": { "type": "string" },
+        "priority": { "type": "number" },
+        "discountType": { "type": "string" },
+        "discountValue": { "type": "number" },
+        "currentUses": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "title", "status", "isActive", "priority"]
+    },
+    "OfferRedemption": {
+      "title": "OfferRedemption",
+      "description": "Private audit record for redeemed promotional offers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "offerId": { "type": "string" },
+        "bookingReference": { "type": "string" },
+        "customerIdentifier": { "type": "string" },
+        "packageId": { "type": "string" },
+        "discountAmountAed": { "type": "number" },
+        "finalAmountAed": { "type": "number" },
+        "status": { "type": "string" },
+        "redeemedAt": { "type": "string" }
+      },
+      "required": ["id", "bookingReference", "status", "redeemedAt"]
+    },
+    "ScratchReward": {
+      "title": "ScratchReward",
+      "description": "Private scratch card reward pool definition with win weight.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "couponCode": { "type": "string" },
+        "discountAed": { "type": "number" },
+        "weight": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "currentUses": { "type": "number" },
+        "sortOrder": { "type": "number" }
+      },
+      "required": ["id", "title", "couponCode", "discountAed", "weight", "isActive"]
+    },
+    "ScratchClaim": {
+      "title": "ScratchClaim",
+      "description": "Private visitor scratch card claim state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "visitorKey": { "type": "string" },
+        "rewardId": { "type": "string" },
+        "uniqueCode": { "type": "string" },
+        "discountAed": { "type": "number" },
+        "dubaiDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "redeemed", "expired"] },
+        "expiresAt": { "type": "string" }
+      },
+      "required": ["id", "visitorKey", "uniqueCode", "status", "expiresAt"]
+    },
+    "ScratchRedemption": {
+      "title": "ScratchRedemption",
+      "description": "Private record of redeemed scratch coupon codes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "couponCode": { "type": "string" },
+        "bookingReference": { "type": "string" },
+        "status": { "type": "string" },
+        "redeemedAt": { "type": "string" }
+      },
+      "required": ["id", "couponCode", "bookingReference", "status"]
+    },
+    "CustomerRecord": {
+      "title": "CustomerRecord",
+      "description": "Private CRM summary aggregated from bookings.",
+      "type": "object",
+      "properties": {
+        "customerKey": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "customerEmail": { "type": "string" },
+        "bookingsCount": { "type": "number" },
+        "totalSpentAed": { "type": "number" }
+      },
+      "required": ["customerKey", "bookingsCount"]
+    },
+    "BookingRecord": {
+      "title": "BookingRecord",
+      "description": "Private customer tour booking record containing PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "bookingReference": { "type": "string" },
+        "packageId": { "type": "string" },
+        "travelDate": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerEmail": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "finalAmountAed": { "type": "number" },
+        "bookingStatus": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "deposit_paid", "paid", "refunded"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "bookingReference", "packageId", "customerName", "bookingStatus", "paymentStatus"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Private payment ledger entry linked to a booking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "bookingReference": { "type": "string" },
+        "amountAed": { "type": "number" },
+        "paymentStatus": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "bookingReference", "amountAed", "paymentStatus"]
+    },
+    "ContactInquiry": {
+      "title": "ContactInquiry",
+      "description": "Private contact/support form submission containing PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerEmail": { "type": "string" },
+        "topic": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["new", "read", "resolved"] },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "customerName", "message", "status"]
+    },
+    "PublicReview": {
+      "title": "PublicReview",
+      "description": "Moderated customer review without private booking reference PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "source": { "type": "string", "enum": ["company", "google"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "isFeatured": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "reviewText": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "customerName", "source", "status", "rating", "reviewText"]
+    },
+    "ReviewVerification": {
+      "title": "ReviewVerification",
+      "description": "Private booking reference verification companion for reviews.",
+      "type": "object",
+      "properties": {
+        "reviewId": { "type": "string" },
+        "bookingReference": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["reviewId"]
+    },
+    "SupportConversation": {
+      "title": "SupportConversation",
+      "description": "Customer live support chat thread metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "visitorKey": { "type": "string" },
+        "customerName": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "resolved", "closed"] },
+        "unreadByAdmin": { "type": "boolean" },
+        "unreadCount": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "customerName", "status"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual message inside a live support conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "sender": { "type": "string", "enum": ["customer", "agent"] },
+        "text": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "sender", "text", "timestamp"]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Private internal admin notification item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "title", "isRead"]
+    },
+    "AdminActivityLog": {
+      "title": "AdminActivityLog",
+      "description": "Immutable admin audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetCollection": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "action", "targetCollection", "summary", "createdAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com", "password"]
+  },
+  "firestore": {
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/SiteSettingsDoc" },
+      "description": "Read-only connection probe document."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Role-based admin authorization registry."
+    },
+    "/site_settings/{docId}": {
+      "schema": { "$ref": "#/entities/SiteSettingsDoc" },
+      "description": "Public website settings singleton."
+    },
+    "/promotion_settings/{docId}": {
+      "schema": { "$ref": "#/entities/PromotionSettingsDoc" },
+      "description": "Public promotion display configuration."
+    },
+    "/scratch_settings/{docId}": {
+      "schema": { "$ref": "#/entities/ScratchSettingsDoc" },
+      "description": "Public scratch card display configuration."
+    },
+    "/packages/{packageId}": {
+      "schema": { "$ref": "#/entities/PackageOverride" },
+      "description": "Published package price and availability overrides."
+    },
+    "/gallery/{itemId}": {
+      "schema": { "$ref": "#/entities/GalleryAsset" },
+      "description": "Managed public photo gallery entries."
+    },
+    "/testimonials/{testimonialId}": {
+      "schema": { "$ref": "#/entities/Testimonial" },
+      "description": "Curated public testimonials."
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/DynamicOffer" },
+      "description": "Dynamic promotional offers."
+    },
+    "/offer_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/OfferRedemption" },
+      "description": "Private offer redemption records."
+    },
+    "/scratch_rewards/{rewardId}": {
+      "schema": { "$ref": "#/entities/ScratchReward" },
+      "description": "Private scratch card reward pool."
+    },
+    "/scratch_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/ScratchClaim" },
+      "description": "Private scratch card claim records."
+    },
+    "/scratch_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/ScratchRedemption" },
+      "description": "Private scratch coupon redemptions."
+    },
+    "/customers/{customerKey}": {
+      "schema": { "$ref": "#/entities/CustomerRecord" },
+      "description": "Private CRM customer summaries."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/BookingRecord" },
+      "description": "Private tour bookings."
+    },
+    "/payment_records/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Private payment ledger."
+    },
+    "/contact_inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ContactInquiry" },
+      "description": "Private contact/support form submissions."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/PublicReview" },
+      "description": "Public approved reviews only; private verification split out."
+    },
+    "/review_verifications/{reviewId}": {
+      "schema": { "$ref": "#/entities/ReviewVerification" },
+      "description": "Private booking reference verification companion for reviews."
+    },
+    "/support_conversations/{convId}": {
+      "schema": { "$ref": "#/entities/SupportConversation" },
+      "description": "Live chat conversations scoped to ownerUid or admin."
+    },
+    "/support_conversations/{convId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Live chat messages scoped to parent conversation owner or admin."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AdminNotification" },
+      "description": "Private admin notifications."
+    },
+    "/admin_activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Immutable admin audit logs."
+    }
+  }
+}

@@ -8,11 +8,11 @@ This guide covers deploying the production **Dubai Desert Safari Tours** applica
 
 ## 1. Prerequisites & Environment Variables
 
-Before building, keep public Firebase Web SDK identifiers in `firebase-applet-config.json` and configure optional server overrides in your Hostinger Node.js panel (do **not** commit private service account JSON into Git or frontend `VITE_*` variables):
+Before building, configure all required Firebase Web SDK (`VITE_FIREBASE_*`) and server-side Admin SDK variables in your `.env` or Hostinger Node.js panel (see `.env.example`; do **not** commit private service account keys into Git or frontend `VITE_*` variables):
 
 ```env
-FIREBASE_PROJECT_ID="dubai-desert-safari-73361"
-# Optional server-side Admin SDK credential (external hosting only):
+FIREBASE_PROJECT_ID="<your-firebase-project-id>"
+# Optional server-side Admin SDK credentials (provide JSON or client email + private key):
 # FIREBASE_SERVICE_ACCOUNT_JSON="<service-account-json>"
 ```
 
@@ -55,8 +55,8 @@ Required for full-stack booking persistence (`POST /api/bookings`), Scratch & Wi
 2. Set environment variables in Hostinger Node.js panel (or systemd / PM2 environment):
    - `NODE_ENV=production`
    - `PORT=3000` *(or the port assigned by Hostinger / reverse proxy)*
-   - `FIREBASE_PROJECT_ID=dubai-desert-safari-73361`
-   - Optional: `FIREBASE_SERVICE_ACCOUNT_JSON` (or `GOOGLE_APPLICATION_CREDENTIALS`) for server-side Admin SDK verification
+   - `FIREBASE_PROJECT_ID=<your-firebase-project-id>`
+   - Optional: `FIREBASE_SERVICE_ACCOUNT_JSON` (or `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`) for server-side Admin SDK verification and direct Firestore sync
 3. Start command (configured in `package.json`):
    ```bash
    npm start

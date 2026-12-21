@@ -12,7 +12,7 @@ Production-ready multi-page Dubai Desert Safari tourism website featuring an int
 
 ## Firebase Integration
 
-`src/lib/firebase.ts` and `firebase-applet-config.json` configure Firebase Authentication and Cloud Firestore (with optional Cloud Functions in `functions/index.ts`). All website images, gallery photos, and logos are served directly from website hosting. Never store service account credentials or private keys in frontend code.
+`src/lib/firebase.ts` and `src/server/firebase-admin.ts` configure Firebase Authentication and Cloud Firestore exclusively through environment variables (see `.env.example` and `FIREBASE-SETUP.md`). All website images, gallery photos, and logos are served directly from website hosting. Never store service account credentials or private keys in frontend code.
 
 ## Commands
 

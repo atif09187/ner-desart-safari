@@ -30,14 +30,10 @@ import {
   VisitorOfferTimerRecord,
 } from '../types/offers';
 import {
-  getSupabaseConnectionState,
-  subscribePublicGallery,
-  subscribePublicPackages,
-  subscribePublicSiteSettings,
-  SupabaseConnectionState,
-  testSupabaseConnection,
-} from '../services/supabase-service';
-import { isSupabaseClientConfigured } from '../lib/supabase';
+  type FirebaseConnectionState,
+  getInitialFirebaseConnectionState,
+  isFirebaseClientConfigured,
+} from '../lib/firebase-env';
 import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 import {
   getOrCreateClientVisitorKey,
@@ -70,8 +66,8 @@ interface SiteDataContextValue {
   reviewStats: ReviewStats;
   loading: boolean;
   realtimeConnected: boolean;
-  supabaseConnectionState: SupabaseConnectionState;
-  recheckSupabaseConnection: () => Promise<SupabaseConnectionState>;
+  firebaseConnectionState: FirebaseConnectionState;
+  recheckFirebaseConnection: () => Promise<FirebaseConnectionState>;
   buildWhatsAppUrl: (customMessage?: string) => string;
   refreshSiteData: () => void;
   refreshPublicOffers: () => Promise<void>;
@@ -146,8 +142,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [googleReviews, setGoogleReviews] = useState<CustomerReview[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
-  const [supabaseConnectionState, setSupabaseConnectionState] = useState<SupabaseConnectionState>(
-    () => getSupabaseConnectionState()
+  const [firebaseConnectionState, setFirebaseConnectionState] = useState<FirebaseConnectionState>(
+    () => getInitialFirebaseConnectionState()
   );
 
   const [scratchSettings, setScratchSettings] = useState<ScratchSettings>(DEFAULT_SCRATCH_SETTINGS);
@@ -271,9 +267,21 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const recheckSupabaseConnection = useCallback(async () => {
-    const next = await testSupabaseConnection(true);
-    setSupabaseConnectionState(next);
+  const recheckFirebaseConnection = useCallback(async () => {
+    if (!isFirebaseClientConfigured()) {
+      const unconfigured: FirebaseConnectionState = {
+        checkedAt: new Date().toISOString(),
+        connected: false,
+        configured: false,
+        code: 'not-configured',
+        message: 'Firebase environment variables are not configured yet.',
+      };
+      setFirebaseConnectionState(unconfigured);
+      return unconfigured;
+    }
+    const { testFirebaseConnection } = await import('../services/firebase-service');
+    const next = await testFirebaseConnection(true);
+    setFirebaseConnectionState(next);
     return next;
   }, []);
 
@@ -322,36 +330,41 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     refreshSiteData();
   }, [refreshSiteData]);
 
-  // Real-time synchronization: Supabase Realtime + SSE fallback
+  // Real-time synchronization: Firebase Firestore listeners + SSE fallback
   useEffect(() => {
     let cleanup: (() => void) | undefined;
     let disposed = false;
-    const sbUnsubs: Array<() => void> = [];
+    const fbUnsubs: Array<() => void> = [];
 
-    if (isSupabaseClientConfigured()) {
-      void testSupabaseConnection().then((state) => {
+    if (isFirebaseClientConfigured()) {
+      void import('../services/firebase-service').then((fb) => {
         if (disposed) return;
-        setSupabaseConnectionState(state);
-        if (!state.connected) {
-          return;
-        }
-        sbUnsubs.push(
-          subscribePublicSiteSettings((settingsPatch) => {
-            setSiteSettings((prev) => ({ ...prev, ...settingsPatch }));
-          })
-        );
-        sbUnsubs.push(
-          subscribePublicGallery((items) => {
-            if (items.length > 0) setAllGallery(items);
-          })
-        );
-        sbUnsubs.push(
-          subscribePublicPackages((overrides) => {
-            if (overrides.length > 0) {
-              setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, overrides));
-            }
-          })
-        );
+        void fb.testFirebaseConnection().then((state) => {
+          if (disposed) return;
+          setFirebaseConnectionState(state);
+          if (!state.connected) {
+            return;
+          }
+          fbUnsubs.push(
+            fb.subscribePublicSiteSettings((settingsPatch) => {
+              setSiteSettings((prev) => ({ ...prev, ...settingsPatch }));
+            })
+          );
+          fbUnsubs.push(
+            fb.subscribePublicGallery((items) => {
+              if (items.length > 0) setAllGallery(items);
+            })
+          );
+          fbUnsubs.push(
+            fb.subscribePublicPackages((overrides) => {
+              if (overrides.length > 0) {
+                setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, overrides));
+              }
+            })
+          );
+        });
+      }).catch(() => {
+        // Non-fatal fallback to server API + SSE
       });
     }
 
@@ -401,7 +414,7 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
       disposed = true;
       window.clearInterval(expiryPruneTimer);
       cleanup?.();
-      for (const unsub of sbUnsubs) {
+      for (const unsub of fbUnsubs) {
         unsub();
       }
     };
@@ -457,7 +470,7 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         extractApiErrorMessage(
           data,
           !isJson
-            ? 'Scratch reward service returned an invalid response. Please refresh and try again.'
+            ? `Scratch reward service returned an invalid response (HTTP ${resp.status}). Please redeploy API or try again.`
             : 'Could not reveal your scratch coupon.'
         )
       );
@@ -525,8 +538,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         reviewStats,
         loading,
         realtimeConnected,
-        supabaseConnectionState,
-        recheckSupabaseConnection,
+        firebaseConnectionState,
+        recheckFirebaseConnection,
         buildWhatsAppUrl,
         refreshSiteData,
         refreshPublicOffers,

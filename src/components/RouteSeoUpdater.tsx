@@ -25,13 +25,16 @@ export function RouteSeoUpdater() {
       faqs,
     });
     const siteUrl =
-      (typeof window !== 'undefined' && window.location?.origin) ||
-      siteSettings.websiteUrl ||
-      '';
-    const canonicalUrl = `${siteUrl}${seo.path}`;
-    const ogImageUrl = seo.ogImage.startsWith('http')
+      (typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin.replace(/\/+$/, '')
+        : '') ||
+      (siteSettings.websiteUrl || '').replace(/\/+$/, '');
+    const canonicalUrl = siteUrl ? `${siteUrl}${seo.path}` : seo.path;
+    const ogImageUrl = /^https?:\/\//i.test(seo.ogImage)
       ? seo.ogImage
-      : `${siteUrl}${seo.ogImage}`;
+      : siteUrl
+      ? `${siteUrl}${seo.ogImage.startsWith('/') ? seo.ogImage : `/${seo.ogImage}`}`
+      : seo.ogImage;
 
     document.title = seo.title;
     setMetaTag('name', 'description', seo.description);

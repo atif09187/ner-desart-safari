@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import { getRouteSeoMeta, RouteSeoOptions } from './src/seo/route-seo.ts';
 import { CONTACT_CONFIG } from './src/config/contact-config.ts';
 import { SAFARI_PACKAGES } from './src/config/package-data.ts';
-import { getRequestOrigin } from './src/lib/site-url.ts';
+import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from './src/lib/site-url.ts';
 import { initializePersistenceStore, registerOfferApiRoutes } from './src/server/offers-service.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -25,7 +25,7 @@ function injectRouteSeo(
   requestOrigin: string,
   options?: RouteSeoOptions
 ): { html: string; isNotFound: boolean } {
-  const siteUrl = options?.settings?.websiteUrl || requestOrigin || CONTACT_CONFIG.websiteUrl;
+  const siteUrl = requestOrigin || options?.settings?.websiteUrl || CONTACT_CONFIG.websiteUrl;
   const mergedOptions: RouteSeoOptions = {
     ...options,
     settings: {
@@ -35,8 +35,8 @@ function injectRouteSeo(
   };
   const seo = getRouteSeoMeta(pathname, mergedOptions);
   const brandName = mergedOptions.settings?.brandName || CONTACT_CONFIG.brandName;
-  const canonicalUrl = `${siteUrl}${seo.path}`;
-  const ogImageUrl = seo.ogImage.startsWith('http') ? seo.ogImage : `${siteUrl}${seo.ogImage}`;
+  const canonicalUrl = resolveAbsoluteSiteUrl(seo.path, siteUrl);
+  const ogImageUrl = resolveAbsoluteSiteUrl(seo.ogImage, siteUrl);
   const jsonLdScripts = seo.jsonLd
     .map(
       (schema) =>
@@ -151,14 +151,14 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (!isServerless) {
       res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (isProd) {
+    if (isProd && isSecureRequest(req)) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     next();
@@ -176,6 +176,23 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
   });
 
   await initializePersistenceStore();
+  app.get('/api/health', (_req, res) => {
+    const firebaseConfigured = Boolean(
+      (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim()
+    );
+    const firestoreServerSyncConfigured = Boolean(
+      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
+        ((process.env.FIREBASE_CLIENT_EMAIL || '').trim() &&
+          (process.env.FIREBASE_PRIVATE_KEY || '').trim() &&
+          firebaseConfigured)
+    );
+    res.json({
+      ok: true,
+      runtime: isServerless ? 'vercel' : 'node',
+      firebaseConfigured,
+      firestoreServerSyncConfigured,
+    });
+  });
   registerOfferApiRoutes(app);
 
   // Guarantee valid JSON 404 for unknown API endpoints
@@ -186,8 +203,9 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
   app.get('/robots.txt', (req, res) => {
     const siteUrl = getRequestOrigin(req);
     const sitemapLine = siteUrl ? `\nSitemap: ${siteUrl}/sitemap.xml\n` : '\n';
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res
-      .type('text/plain')
+      .type('text/plain; charset=utf-8')
       .send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin/\nDisallow: /api/admin/\n${sitemapLine}`);
   });
 
@@ -222,12 +240,13 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
       })
       .map(
         (entry) =>
-          `  <url><loc>${escapeHtmlAttr(`${siteUrl}${entry.path}`)}</loc><priority>${entry.priority}</priority></url>`
+          `  <url><loc>${escapeHtmlAttr(resolveAbsoluteSiteUrl(entry.path, siteUrl))}</loc><priority>${entry.priority}</priority></url>`
       )
       .join('\n');
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>\n`;
-    res.type('application/xml').send(xml);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('application/xml; charset=utf-8').send(xml);
   });
 
   if (!isProd && !isServerless) {

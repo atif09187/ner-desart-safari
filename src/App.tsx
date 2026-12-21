@@ -7,8 +7,13 @@ import { ScrollManager } from './components/ScrollManager';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { WhatsAppFloat } from './components/WhatsAppFloat';
-import { ScratchRewardExperience } from './components/ScratchRewardExperience';
 import { HomePage } from './pages/HomePage';
+
+const ScratchRewardExperience = lazy(() =>
+  import('./components/ScratchRewardExperience').then((m) => ({
+    default: m.ScratchRewardExperience,
+  }))
+);
 
 const PackagesPage = lazy(() =>
   import('./pages/PackagesPage').then((m) => ({ default: m.PackagesPage }))
@@ -180,7 +185,9 @@ function AppRoutes() {
       </main>
       <Footer />
       <WhatsAppFloat />
-      <ScratchRewardExperience />
+      <Suspense fallback={null}>
+        <ScratchRewardExperience />
+      </Suspense>
     </div>
   );
 }

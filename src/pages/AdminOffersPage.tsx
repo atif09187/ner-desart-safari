@@ -35,15 +35,15 @@ import {
 } from 'lucide-react';
 import { useSiteData } from '../context/SiteDataContext';
 import { formatDubaiDateTimeLabel, getDubaiLocalInputValue } from '../lib/dubai-time';
-import { isSupabaseClientConfigured } from '../lib/supabase';
+import { isFirebaseClientConfigured } from '../lib/firebase';
 import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 import {
-  getCurrentSupabaseAdminSession,
-  signInAdminWithSupabase,
-  signOutSupabaseAdmin,
-  subscribeAdminSupabaseEvents,
-  subscribeSupabaseAuthChanges,
-} from '../services/supabase-service';
+  getCurrentFirebaseAdminSession,
+  signInAdminWithFirebase,
+  signOutFirebaseAdmin,
+  subscribeAdminFirebaseEvents,
+  subscribeFirebaseAuthChanges,
+} from '../services/firebase-service';
 import {
   AdminActivityLog,
   AdminAnalyticsDashboard,
@@ -100,9 +100,10 @@ import {
 
 interface AdminAuthStatus {
   available?: boolean;
-  mode: 'supabase' | 'local';
+  mode: 'firebase' | 'local';
   needsFirstRunSetup: boolean;
-  supabaseConfigured?: boolean;
+  firebaseConfigured?: boolean;
+  firestoreServerSyncConfigured?: boolean;
 }
 
 interface OfferFormState {
@@ -304,8 +305,8 @@ export function AdminOffersPage() {
     refreshPublicReviews,
     refreshScratchState,
     realtimeConnected,
-    supabaseConnectionState,
-    recheckSupabaseConnection,
+    firebaseConnectionState,
+    recheckFirebaseConnection,
   } = useSiteData();
 
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
@@ -428,13 +429,13 @@ export function AdminOffersPage() {
     let active = true;
     void loadAuthStatus();
 
-    if (!isSupabaseClientConfigured()) {
+    if (!isFirebaseClientConfigured()) {
       setAuthChecking(false);
       return;
     }
 
     const validateAndApplyIdentity = async (
-      identity: Awaited<ReturnType<typeof getCurrentSupabaseAdminSession>>
+      identity: Awaited<ReturnType<typeof getCurrentFirebaseAdminSession>>
     ) => {
       if (!identity) {
         if (active) {
@@ -454,7 +455,7 @@ export function AdminOffersPage() {
           cache: 'no-store',
         });
         if (!sessionResp.ok) {
-          await signOutSupabaseAdmin().catch(() => {});
+          await signOutFirebaseAdmin().catch(() => {});
           if (active) {
             setAdminToken(null);
             setAdminIdentityEmail('');
@@ -473,7 +474,7 @@ export function AdminOffersPage() {
       }
     };
 
-    void getCurrentSupabaseAdminSession()
+    void getCurrentFirebaseAdminSession()
       .then((identity) => validateAndApplyIdentity(identity))
       .catch(() => {
         if (active) {
@@ -487,7 +488,7 @@ export function AdminOffersPage() {
         }
       });
 
-    const unsub = subscribeSupabaseAuthChanges((identity) => {
+    const unsub = subscribeFirebaseAuthChanges((identity) => {
       void validateAndApplyIdentity(identity);
     });
 
@@ -653,17 +654,17 @@ export function AdminOffersPage() {
       if (dbStatusResp.ok) {
         const { data: dbData } = await readJsonSafe<{
           storageMode?: string;
-          supabaseConnected?: boolean;
+          firebaseConnected?: boolean;
           lastHydratedAt?: string | null;
         }>(dbStatusResp);
         if (dbData) {
-          const connected = Boolean(dbData.supabaseConnected);
+          const connected = Boolean(dbData.firebaseConnected);
           setDatabaseStatus({
             connected,
-            storageMode: dbData.storageMode || (connected ? 'supabase' : 'local_fallback'),
+            storageMode: dbData.storageMode || (connected ? 'firestore' : 'local_fallback'),
             message: connected
-              ? 'Connected to Supabase PostgreSQL.'
-              : 'Supabase credentials are not active on the server; local fallback store is active.',
+              ? 'Connected to Cloud Firestore.'
+              : 'Server Firestore service account is not configured; local fallback store is active.',
           });
         }
       }
@@ -686,16 +687,16 @@ export function AdminOffersPage() {
       });
     }
 
-    let sbUnsub: (() => void) | undefined;
-    if (isSupabaseClientConfigured()) {
-      sbUnsub = subscribeAdminSupabaseEvents(() => {
+    let fbUnsub: (() => void) | undefined;
+    if (isFirebaseClientConfigured()) {
+      fbUnsub = subscribeAdminFirebaseEvents(() => {
         void loadAdminWorkspace(adminToken);
       });
     }
 
     return () => {
       eventSource?.close();
-      sbUnsub?.();
+      fbUnsub?.();
     };
   }, [adminToken, loadAdminWorkspace]);
 
@@ -726,13 +727,13 @@ export function AdminOffersPage() {
         );
       }
 
-      if (!isSupabaseClientConfigured()) {
-        throw new Error('Supabase authentication is not configured yet. Please check your environment variables.');
+      if (!isFirebaseClientConfigured()) {
+        throw new Error('Firebase authentication is not configured yet. Please check your environment variables.');
       }
 
       let identity;
       try {
-        identity = await signInAdminWithSupabase(normalizedEmail, authPassword);
+        identity = await signInAdminWithFirebase(normalizedEmail, authPassword);
       } catch (err) {
         const failResp = await fetch('/api/admin/auth/failure', {
           method: 'POST',
@@ -763,7 +764,7 @@ export function AdminOffersPage() {
         cache: 'no-store',
       });
       if (!sessionResp.ok) {
-        await signOutSupabaseAdmin().catch(() => {});
+        await signOutFirebaseAdmin().catch(() => {});
         const { data: sessionData } = await readJsonSafe<{ error?: string }>(sessionResp);
         throw new Error(extractApiErrorMessage(sessionData, 'Invalid email address or password.'));
       }
@@ -796,8 +797,8 @@ export function AdminOffersPage() {
         headers: { Authorization: `Bearer ${tokenToRevoke}` },
       }).catch(() => {});
     }
-    if (isSupabaseClientConfigured()) {
-      await signOutSupabaseAdmin().catch(() => {});
+    if (isFirebaseClientConfigured()) {
+      await signOutFirebaseAdmin().catch(() => {});
     }
   };
 
@@ -1256,7 +1257,7 @@ export function AdminOffersPage() {
       if (!resp.ok) {
         throw new Error(extractApiErrorMessage(data, 'Database sync failed.'));
       }
-      await recheckSupabaseConnection();
+      await recheckFirebaseConnection();
       setActionMessage({
         type: 'ok',
         text: `Non-destructive sync complete: ${Number(data?.createdCount) || 0} missing default records initialized.`,
@@ -2045,12 +2046,12 @@ export function AdminOffersPage() {
                 settings={websiteSettings}
                 onSaveSettings={handleSaveWebsiteSettings}
                 databaseStatus={{
-                  connected: databaseStatus.connected || supabaseConnectionState.connected,
+                  connected: databaseStatus.connected || firebaseConnectionState.connected,
                   storageMode: databaseStatus.storageMode,
-                  message: databaseStatus.message || supabaseConnectionState.message,
+                  message: databaseStatus.message || firebaseConnectionState.message,
                 }}
                 onTestDatabase={async () => {
-                  const res = await recheckSupabaseConnection();
+                  const res = await recheckFirebaseConnection();
                   if (adminToken) {
                     const dbResp = await fetch('/api/admin/database/status', {
                       headers: { Authorization: `Bearer ${adminToken}` },
@@ -2059,25 +2060,27 @@ export function AdminOffersPage() {
                     if (dbResp?.ok) {
                       const { data: dbData } = await readJsonSafe<{
                         storageMode?: string;
-                        supabaseConnected?: boolean;
+                        firebaseConnected?: boolean;
                       }>(dbResp);
                       if (dbData) {
-                        const connected = Boolean(dbData.supabaseConnected);
+                        const connected = Boolean(dbData.firebaseConnected);
                         setDatabaseStatus({
                           connected,
-                          storageMode: dbData.storageMode || (connected ? 'supabase' : 'local_fallback'),
+                          storageMode: dbData.storageMode || (connected ? 'firestore' : 'local_fallback'),
                           message: connected
-                            ? 'Connected to Supabase PostgreSQL.'
-                            : 'Supabase server credentials are not active; local fallback store is active.',
+                            ? 'Connected to Cloud Firestore.'
+                            : 'Server Firestore service account is not configured; local fallback store is active.',
                         });
                         setActionMessage({
                           type: connected || res.connected ? 'ok' : 'err',
                           text:
                             connected && res.connected
-                              ? 'Supabase client and server database connections verified.'
+                              ? 'Firebase client and server Firestore connections verified.'
                               : connected
-                              ? 'Server connected to Supabase PostgreSQL.'
-                              : 'Supabase is currently not active on the server. Local fallback store remains active.',
+                              ? 'Server connected to Cloud Firestore.'
+                              : res.connected
+                              ? 'Firebase client connected. Add FIREBASE_SERVICE_ACCOUNT_JSON on server for direct server-side Firestore sync.'
+                              : 'Firebase Firestore is currently unreachable. Local fallback store remains active.',
                         });
                         return;
                       }
@@ -2086,8 +2089,8 @@ export function AdminOffersPage() {
                   setActionMessage({
                     type: res.connected ? 'ok' : 'err',
                     text: res.connected
-                      ? 'Supabase connection verified.'
-                      : res.message || 'Supabase is currently on standby. Local records remain active.',
+                      ? 'Firebase Firestore connection verified.'
+                      : res.message || 'Firebase is currently on standby. Local records remain active.',
                   });
                 }}
                 onSyncDefaults={handleSyncDatabaseDefaults}

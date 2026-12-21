@@ -1,6 +1,6 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { SAFARI_PACKAGES } from '../config/package-data';
-import { getRequestOrigin } from '../lib/site-url';
+import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from '../lib/site-url';
 import { initializePersistenceStore, registerOfferApiRoutes } from './offers-service';
 
 function escapeXmlAttr(str: string): string {
@@ -27,11 +27,13 @@ async function createVercelApp(): Promise<Express> {
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    if (isSecureRequest(req)) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -47,6 +49,23 @@ async function createVercelApp(): Promise<Express> {
   });
 
   await initializePersistenceStore();
+  app.get('/api/health', (_req, res) => {
+    const firebaseConfigured = Boolean(
+      (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim()
+    );
+    const firestoreServerSyncConfigured = Boolean(
+      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
+        ((process.env.FIREBASE_CLIENT_EMAIL || '').trim() &&
+          (process.env.FIREBASE_PRIVATE_KEY || '').trim() &&
+          firebaseConfigured)
+    );
+    res.json({
+      ok: true,
+      runtime: 'vercel',
+      firebaseConfigured,
+      firestoreServerSyncConfigured,
+    });
+  });
   registerOfferApiRoutes(app);
 
   app.all('/api/*', (_req, res) => {
@@ -56,8 +75,9 @@ async function createVercelApp(): Promise<Express> {
   app.get('/robots.txt', (req, res) => {
     const siteUrl = getRequestOrigin(req);
     const sitemapLine = siteUrl ? `\nSitemap: ${siteUrl}/sitemap.xml\n` : '\n';
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res
-      .type('text/plain')
+      .type('text/plain; charset=utf-8')
       .send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin/\nDisallow: /api/admin/\n${sitemapLine}`);
   });
 
@@ -91,12 +111,13 @@ async function createVercelApp(): Promise<Express> {
       })
       .map(
         (entry) =>
-          `  <url><loc>${escapeXmlAttr(`${siteUrl}${entry.path}`)}</loc><priority>${entry.priority}</priority></url>`
+          `  <url><loc>${escapeXmlAttr(resolveAbsoluteSiteUrl(entry.path, siteUrl))}</loc><priority>${entry.priority}</priority></url>`
       )
       .join('\n');
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>\n`;
-    res.type('application/xml').send(xml);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('application/xml; charset=utf-8').send(xml);
   });
 
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
@@ -113,7 +134,10 @@ async function createVercelApp(): Promise<Express> {
 let vercelAppPromise: Promise<Express> | null = null;
 function getVercelApp(): Promise<Express> {
   if (!vercelAppPromise) {
-    vercelAppPromise = createVercelApp();
+    vercelAppPromise = createVercelApp().catch((err) => {
+      vercelAppPromise = null;
+      throw err;
+    });
   }
   return vercelAppPromise;
 }
@@ -125,7 +149,10 @@ export default async function handler(req: Request, res: Response) {
   } catch (err) {
     console.error('[api] Serverless handler error:', err instanceof Error ? err.message : 'unknown');
     if (!res.headersSent) {
-      return res.status(500).json({ error: 'API temporarily unavailable. Please try again.' });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.status(503).json({
+        error: 'Database or API temporarily unavailable. Please verify Firebase environment variables and try again.',
+      });
     }
   }
 }

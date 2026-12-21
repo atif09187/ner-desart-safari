@@ -2,7 +2,7 @@ import { CONTACT_CONFIG, ContactConfig } from '../config/contact-config';
 import { HERO_MEDIA } from '../config/image-config';
 import { SAFARI_PACKAGES, SafariPackage, calculatePackagePricing } from '../config/package-data';
 import { GENERAL_FAQS } from '../config/website-config';
-import { getRuntimeSiteUrl } from '../lib/site-url';
+import { getRuntimeSiteUrl, resolveAbsoluteSiteUrl } from '../lib/site-url';
 
 export interface RouteSeoOverride {
   path: string;
@@ -34,16 +34,16 @@ function buildOrganizationAndLocalBusinessSchema(
 ) {
   const siteUrl = getRuntimeSiteUrl(settings.websiteUrl || CONTACT_CONFIG.websiteUrl);
   const logoAbs =
-    settings.logoUrl && settings.logoUrl.startsWith('http')
+    settings.logoUrl && /^https?:\/\//i.test(settings.logoUrl)
       ? settings.logoUrl
-      : `${siteUrl}${HERO_MEDIA.poster}`;
+      : resolveAbsoluteSiteUrl(HERO_MEDIA.poster, siteUrl);
 
   return [
     {
       '@context': 'https://schema.org',
       '@type': 'Organization',
       name: settings.brandName,
-      url: siteUrl,
+      ...(siteUrl ? { url: siteUrl } : {}),
       logo: logoAbs,
       foundingDate: '2017',
       email: settings.businessEmail,
@@ -54,7 +54,7 @@ function buildOrganizationAndLocalBusinessSchema(
       '@context': 'https://schema.org',
       '@type': ['TravelAgency', 'LocalBusiness'],
       name: settings.brandName,
-      url: siteUrl,
+      ...(siteUrl ? { url: siteUrl } : {}),
       image: logoAbs,
       email: settings.businessEmail,
       telephone: settings.phoneNumber,
@@ -105,7 +105,7 @@ function buildBreadcrumbSchema(siteUrl: string, items: { name: string; path: str
       '@type': 'ListItem',
       position: idx + 1,
       name: item.name,
-      item: `${siteUrl}${item.path}`,
+      item: resolveAbsoluteSiteUrl(item.path, siteUrl),
     })),
   };
 }
@@ -135,7 +135,7 @@ function getStaticRoutes(
           name: 'Dubai Desert Safari Tours — Lahbab Red Dunes',
           description:
             'Guided 4x4 desert safari tours, dune bashing, camel riding, sandboarding, and evening camp hospitality across Dubai’s red sand desert.',
-          url: siteUrl,
+          ...(siteUrl ? { url: siteUrl } : {}),
           touristType: ['Adventure travelers', 'Families', 'Couples'],
           isAccessibleForFree: false,
         },
@@ -327,11 +327,11 @@ export function getRouteSeoMeta(pathname: string, options?: RouteSeoOptions): Ro
     const parentPath = '/packages';
     const parentName = pkg.category === 'safari' ? 'Safari Packages' : 'Experiences';
     const pkgImage = (pkg as { ogImage?: string }).ogImage || pkg.coverImage;
-    const pkgAbsImage = pkgImage.startsWith('http') ? pkgImage : `${siteUrl}${pkgImage}`;
+    const pkgAbsImage = resolveAbsoluteSiteUrl(pkgImage, siteUrl);
 
     const offerSchema: Record<string, unknown> = {
       '@type': 'Offer',
-      url: `${siteUrl}${pkg.routePath}`,
+      url: resolveAbsoluteSiteUrl(pkg.routePath, siteUrl),
       priceCurrency: 'AED',
       price: String(pricing.finalPrice),
       availability: 'https://schema.org/InStock',
