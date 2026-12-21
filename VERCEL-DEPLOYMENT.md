@@ -1,6 +1,6 @@
 # Zero-Command Vercel Deployment Guide
 
-This repository is pre-configured for **automatic, zero-manual-command Vercel deployment**. Once connected to GitHub, Vercel automatically runs `npm install` and `npm run build`, builds the Vite frontend (`dist/`) and the Node.js serverless API bundle (`api/index.mjs`), and configures all rewrites and security headers via `vercel.json`.
+This repository is pre-configured for **automatic, zero-manual-command Vercel deployment**. Once connected to GitHub, Vercel automatically runs `npm ci` (using the committed `package-lock.json` on Node.js `24.x` LTS) and `npm run build`, builds the Vite frontend (`dist/`) and the Node.js serverless API bundle (`api/index.mjs`), and configures all rewrites and security headers via `vercel.json`.
 
 No terminal commands are required after connecting the repository.
 
@@ -10,9 +10,10 @@ No terminal commands are required after connecting the repository.
 
 1. Go to **[vercel.com](https://vercel.com)** → **Add New… → Project**.
 2. Import your GitHub repository.
-3. Keep the detected settings (already locked in by `vercel.json`):
+3. Keep the detected settings (already locked in by `vercel.json` and `package.json`):
    - **Framework Preset**: Other (`"framework": null`)
-   - **Install Command**: `npm install`
+   - **Node.js Version**: `24.x` (pinned in `package.json` and `.nvmrc`)
+   - **Install Command**: `npm ci`
    - **Build Command**: `npm run build`
    - **Output Directory**: `dist`
 4. Add the environment variables below **before** clicking **Deploy** (or redeploy after adding them).
