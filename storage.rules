@@ -1,0 +1,7 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Only the Admin SDK uploads. Public photos use per-object download URLs.
+    match /{path=**} { allow read, write: if false; }
+  }
+}

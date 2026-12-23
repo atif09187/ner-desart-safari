@@ -1,3 +1,4 @@
+import { AdminImageUpload } from '../components/AdminImageUpload';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -447,6 +448,7 @@ export function AdminOffersPage() {
     };
   }, [loadAuthStatus]);
 
+  const [mediaEnabled, setMediaEnabled] = useState(false);
   const [syncWarning, setSyncWarning] = useState('');
   const loadAdminWorkspace = useCallback(async (token: string) => {
     setDataLoading(true);
@@ -460,6 +462,7 @@ export function AdminOffersPage() {
       }
       if (!response.ok) throw new Error('Workspace unavailable');
       const data = await response.json() as Record<string, unknown>;
+      setMediaEnabled(data.mediaEnabled === true);
       if (!data.offers) throw new Error('Incomplete workspace');
       setSyncWarning(data.scratch === null ? 'Scratch history unavailable. Refresh before making changes.' : '');
       if (data.offers) {
@@ -1925,6 +1928,7 @@ export function AdminOffersPage() {
             ) : activeTab === 'gallery' ? (
               <AdminGalleryPanel
                 items={galleryItems.length > 0 ? galleryItems : allGallery}
+                uploadToken={mediaEnabled && adminToken ? adminToken : undefined}
                 onSaveItem={handleSaveGalleryItem}
                 onDeleteItem={handleDeleteGalleryItem}
               />
@@ -3092,6 +3096,8 @@ export function AdminOffersPage() {
                   <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
                     Banner Image URL (Optional)
                   </label>
+                  {mediaEnabled && adminToken && <AdminImageUpload token={adminToken} folder="offers"
+                    onUploaded={url => setFormState(p => ({ ...p, bannerImageUrl: url }))} />}
                   <div className="mt-1">
                     <input
                       type="text"

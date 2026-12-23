@@ -398,5 +398,10 @@ export async function verifyFirebaseAdminToken(
   }
 }
 
+// Use the same verified service account and project as Firestore.
+export function getMediaApp() {
+  return getFirebaseAdminFirestore() ? cachedFirestoreApp : null;
+}
+
 export { getApp };
 

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { uploadAdminImage, uploadsConfigured } from './admin-media.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'fs';
 import path from 'path';
@@ -2887,6 +2888,8 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     next();
   };
 
+  app.post('/api/admin/media', requireCoreAdminWrite, uploadAdminImage);
+
   // One authenticated round trip per workspace refresh. Match individual route scopes.
   app.get('/api/admin/workspace', requireAdminRead, async (req, res) => {
     try {
@@ -2904,6 +2907,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       const scratch = await getScratchAdminOverview().catch(() => null);
       return res.json({
         ...common, scratch,
+        mediaEnabled: actor.role === 'super_admin' && uploadsConfigured(),
         bookings: await getAdminBookingsAndCustomers(),
         support: await getAdminSupportInquiries(),
         packages: { packages: await getEffectivePackages() },

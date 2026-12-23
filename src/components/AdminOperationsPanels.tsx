@@ -1,3 +1,4 @@
+import { AdminImageUpload } from './AdminImageUpload';
 import { FormEvent, Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -4395,11 +4396,13 @@ export function AdminReviewsModerationPanel({
 }
 
 export function AdminGalleryPanel({
+  uploadToken,
   items,
   onSaveItem,
   onDeleteItem,
 }: {
   items: ManagedGalleryAsset[];
+  uploadToken?: string;
   onSaveItem: (item: {
     id?: string;
     src: string;
@@ -4487,6 +4490,7 @@ export function AdminGalleryPanel({
             <label className="block font-semibold uppercase tracking-wider text-[#5D554B]">
               Hosted Image URL or Asset Path *
             </label>
+            {uploadToken && <AdminImageUpload token={uploadToken} folder="gallery" onUploaded={setSrc} />}
             <div className="mt-1">
               <input
                 type="text"
