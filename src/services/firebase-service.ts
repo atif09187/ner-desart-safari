@@ -105,6 +105,7 @@ async function resolveAdminIdentityFromUser(
     body: JSON.stringify({ email: normalizedEmail }),
     cache: 'no-store',
   });
+  if (response.status >= 500) throw new AdminUnavailable('Firestore is temporarily unavailable. Please check Firebase usage before retrying.');
   if (!response.ok) return null;
   const session = await response.json();
   if (session?.authenticated !== true || session.email !== normalizedEmail) return null;
@@ -151,6 +152,7 @@ export function subscribeFirebaseAuthChanges(
   });
 }
 
+export class AdminUnavailable extends Error {}
 export class VerificationRequired extends Error {}
 const verificationSentAt = new Map<string, number>();
 
@@ -208,7 +210,10 @@ export async function signInAdminWithFirebase(
     throw new VerificationRequired(message);
   }
 
-  const identity = await resolveAdminIdentityFromUser(user, true);
+  const identity = await resolveAdminIdentityFromUser(user, true).catch(async (err) => {
+    await signOut(auth).catch(() => {});
+    throw err instanceof AdminUnavailable ? err : new AdminUnavailable('Cannot reach the admin service. Try again later.');
+  });
   if (!identity) {
     await signOut(auth).catch(() => {});
     throw new Error('Invalid email address or password.');

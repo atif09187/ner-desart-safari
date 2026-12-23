@@ -211,7 +211,7 @@ export function PackagesPage() {
         </div>
 
         {filtered.length > 0 ? (
-          <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3 overflow-x-clip">
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:mt-10 sm:gap-6 md:grid-cols-2 lg:grid-cols-3 overflow-x-clip">
             {filtered.map((pkg, idx) => (
               <div
                 key={pkg.id}

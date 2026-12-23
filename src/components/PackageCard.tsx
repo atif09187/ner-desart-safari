@@ -85,7 +85,7 @@ export function PackageCard({ pkg, isCompared = false, onToggleCompare }: Packag
       {...tiltHandlers}
       className="card-3d-interactive group flex h-full flex-col overflow-hidden rounded-xl border border-[#E5DAC8] bg-white shadow-xs hover:border-[#C68B3C]"
     >
-      <div className="img-reveal relative aspect-[4/3] w-full overflow-hidden bg-[#221E1A]">
+      <div className="img-reveal relative aspect-[16/9] sm:aspect-[4/3] w-full overflow-hidden bg-[#221E1A]">
         <Link to={localizedPkg.routePath} className="block h-full w-full">
           {!imgError ? (
             <OptimizedImage
@@ -181,7 +181,7 @@ export function PackageCard({ pkg, isCompared = false, onToggleCompare }: Packag
         )}
       </div>
 
-      <div className="flex flex-1 flex-col p-5 sm:p-6">
+      <div className="flex flex-1 flex-col p-4 sm:p-6">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-[#5D554B]">
           <span className="inline-flex items-center gap-1.5">
             <Clock className="h-3.5 w-3.5 text-[#B8531E] shrink-0" aria-hidden="true" />
@@ -256,13 +256,13 @@ export function PackageCard({ pkg, isCompared = false, onToggleCompare }: Packag
           <div className="mt-4 grid grid-cols-2 gap-2.5">
             <Link
               to={localizedPkg.routePath}
-              className="inline-flex items-center justify-center rounded-lg border border-[#D2C0A4] px-3 py-2.5 text-xs font-semibold text-[#141210] transition-colors hover:bg-[#F2ECE1] whitespace-nowrap min-h-[42px]"
+              className="inline-flex items-center justify-center rounded-lg border border-[#D2C0A4] min-h-[44px] sm:min-h-0 px-3 py-2.5 text-xs font-semibold text-[#141210] transition-colors hover:bg-[#F2ECE1] whitespace-nowrap min-h-[42px]"
             >
               {t.common.viewDetails}
             </Link>
             <Link
               to={`/booking?package=${encodeURIComponent(pkg.slug)}`}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#B8531E] px-3 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#943F13] whitespace-nowrap min-h-[42px]"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#B8531E] min-h-[44px] sm:min-h-0 px-3 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#943F13] whitespace-nowrap min-h-[42px]"
             >
               <span>{t.common.bookNow}</span>
               <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />

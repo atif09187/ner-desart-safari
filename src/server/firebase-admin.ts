@@ -347,7 +347,8 @@ const VALID_ROLES = new Set<VerifiedFirebaseAdmin['role']>([
  * (when Admin SDK credentials are configured), custom claims, or optional FIREBASE_ADMIN_EMAIL.
  */
 export async function verifyFirebaseAdminToken(
-  idToken: string
+  idToken: string,
+  onUnavailable?: () => void
 ): Promise<VerifiedFirebaseAdmin | null> {
   if (!idToken || idToken.split('.').length !== 3) {
     return null;
@@ -387,6 +388,8 @@ export async function verifyFirebaseAdminToken(
     if (!VALID_ROLES.has(role)) return null;
     return { uid: decoded.uid, email, role, emailVerified: true };
   } catch (err) {
+    const code = String((err as { code?: unknown })?.code ?? '');
+    if (['8', '14', '4', 'RESOURCE_EXHAUSTED', 'UNAVAILABLE'].includes(code)) onUnavailable?.();
     console.warn(
       '[FirebaseAdmin] verifyIdToken failed:',
       err instanceof Error ? err.message : 'unknown'

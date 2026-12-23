@@ -497,6 +497,18 @@
   }
 }
 
-
-
-
+@media (max-width: 767px), (max-height: 500px) and (pointer: coarse) {
+  main :is(input:not([type="checkbox"], [type="radio"]), textarea, select) {
+    font-size: 16px;
+    max-inline-size: 100%;
+  }
+  main :is(h1,h2,h3,dd,article) { overflow-wrap: anywhere; }
+  main .card-3d-interactive, main [data-scroll-reveal], main [data-parallax] {
+    transform: none !important;
+    opacity: 1 !important;
+    transition: none !important;
+    will-change: auto;
+  }
+  main .card-3d-interactive { box-shadow: 0 3px 12px rgb(36 22 14 / 6%); }
+  main :is(.btn-tactile, a[class*="inline-flex"][class*="rounded-lg"]) { min-height: 44px; }
+}

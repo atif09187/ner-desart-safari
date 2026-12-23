@@ -211,6 +211,8 @@ let pendingStore: LocalOffersStore | null = null;
 const mutationContext = new AsyncLocalStorage<boolean>();
 let storeRevision: string | null = null;
 let lastRefreshMs = 0;
+let lastRevisionCheck = 0;
+let quotaRetryAt = 0;
 const allowLocalStore = () => !process.env.VERCEL && process.env.NODE_ENV !== 'production' && process.env.ALLOW_LOCAL_JSON_STORE === 'true';
 let pendingBroadcast = false;
 let lastHydratedAt: string | null = null;
@@ -499,6 +501,7 @@ function withStoreLock<T>(
             throw new FirestorePersistenceError('Database could not save this request. Please try again.');
           }
           committedStore = pendingStore;
+          publicUntil = 0;
           if (additionalWrites) lastRefreshMs = 0;
         }
         if (pendingBroadcast) emitOffersUpdatedEvent();
@@ -780,14 +783,20 @@ async function refreshStore(forceRefresh = false): Promise<{
   }
   if (!db) throw new FirestorePersistenceError('Database is temporarily unavailable. Please try again.');
   try {
+    const now = Date.now();
+    if (now < quotaRetryAt) throw new FirestorePersistenceError('Database is temporarily unavailable. Please try again.');
+    // Deduplicate reads in the same burst. The commit transaction still checks the revision.
+    const warm = committedStore && firestoreAdminInstance === db && lastRefreshMs > 0;
+    if (!forceRefresh && warm && now - lastRevisionCheck < 3000) return { storageMode, lastHydratedAt };
     const current = await readStoreRevision(db);
+    lastRevisionCheck = now;
     if (!forceRefresh && committedStore && firestoreAdminInstance === db &&
-        current === storeRevision && Date.now() - lastRefreshMs < 30_000) {
+        current === storeRevision && Date.now() - lastRefreshMs < 600_000) {
       return { storageMode, lastHydratedAt };
     }
     // If another instance writes during hydration, discard the mixed snapshot and retry.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const before = await readStoreRevision(db);
+      const before = attempt === 0 ? current : await readStoreRevision(db);
       const defaults = buildDefaultStore();
       const { state, missingDefaults } = await hydrateStoreFromFirestore(db, defaults as unknown as SyncStoreState);
       const after = await readStoreRevision(db);
@@ -807,6 +816,7 @@ async function refreshStore(forceRefresh = false): Promise<{
     throw new FirestoreStoreConflictError();
   } catch (err) {
     lastRefreshMs = 0;
+    if (Number((err as { code?: unknown })?.code) === 8) quotaRetryAt = Date.now() + 60_000;
     console.error('[Persistence] Firestore refresh failed:', (err as { code?: unknown })?.code || 'unavailable');
     if (err instanceof FirestorePersistenceError) throw err;
     throw new FirestorePersistenceError('Database is temporarily unavailable. Please try again.');
@@ -817,7 +827,29 @@ export function initializePersistenceStore(forceRefresh = false) {
   return enqueueStore(() => refreshStore(forceRefresh));
 }
 
+// Public GET requests never need booking, payment, chat or admin histories.
+// Keep their short-lived, read-only snapshot separate from mutation state.
+const publicContext = new AsyncLocalStorage<LocalOffersStore>();
+let publicRead: Promise<LocalOffersStore> | undefined;
+let publicUntil = 0;
+async function publicSnapshot(db: Firestore): Promise<LocalOffersStore> {
+  if (publicRead && Date.now() < publicUntil) return publicRead;
+  if (Date.now() < quotaRetryAt) throw new Error('Database unavailable');
+  const defaults = buildDefaultStore();
+  publicUntil = Date.now() + 30_000;
+  publicRead = hydrateStoreFromFirestore(db, defaults as unknown as SyncStoreState, true)
+    .then(({ state }) => ({ ...(state as unknown as LocalOffersStore), adminCredential: null }))
+    .catch(error => {
+      publicUntil = 0;
+      if (Number(error?.code) === 8) quotaRetryAt = Date.now() + 60_000;
+      throw error;
+    });
+  return publicRead;
+}
+
 function readLocalStore(): LocalOffersStore {
+  const view = publicContext.getStore();
+  if (view && !mutationContext.getStore()) return safeDeepClone(view);
   if (storageMode === 'firestore' && committedStore) {
     return safeDeepClone(mutationContext.getStore() && pendingStore ? pendingStore : committedStore);
   }
@@ -1884,6 +1916,7 @@ export async function validateOfferSelection(params: {
     throw new Error('Selected safari package was not found.');
   }
 
+  assertBookingQuantities(params.adults, params.children, 0, params.privateVehicle);
   const adults = Math.max(1, Math.floor(Number(params.adults) || 1));
   const children = Math.max(0, Math.floor(Number(params.children) || 0));
   const travelDate =
@@ -1891,7 +1924,8 @@ export async function validateOfferSelection(params: {
       ? params.travelDate
       : getDubaiDateIso();
   const privateVehicle = Boolean(params.privateVehicle);
-  const couponCode = (params.couponCode || '').trim().toUpperCase();
+  const couponCode = String(params.couponCode || '').trim().toUpperCase();
+  if (couponCode.length > 128) throw new Error('Invalid coupon code.');
   const offerId = params.offerId || null;
 
   const visitorTimers = params.visitorKey
@@ -2423,7 +2457,9 @@ export async function authenticateAdminRequest(
 
   // 1. Primary: Verify Firebase Auth ID token (zero IAM needed) + role check
   if (isFirebaseTokenVerificationConfigured()) {
-    const fbAdmin = await verifyFirebaseAdminToken(token);
+    const fbAdmin = await verifyFirebaseAdminToken(token, () => {
+      if (!req.res?.headersSent) req.res?.status(503).json({ error: 'Firestore temporarily unavailable.' });
+    });
     if (fbAdmin) {
       return {
         id: fbAdmin.uid,
@@ -2457,8 +2493,29 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     }
     // Auth status and SSE do not consume the cached data store.
-    if (req.path === '/admin/auth/status' || req.path === '/offers/stream' || (req.path === '/scratch/state' || req.path === '/scratch/reveal' || req.path === '/scratch/redeem')) {
+    if (req.path.startsWith('/admin/auth/') || req.path === '/admin/workspace' ||
+        req.path === '/admin/media' || req.path === '/offers/redeem' || req.path === '/offers/stream' || (req.path === '/scratch/state' || req.path === '/scratch/reveal' || req.path === '/scratch/redeem')) {
       return next();
+    }
+    if (req.path.startsWith('/admin/') && !/^Bearer\s+\S+$/i.test(req.headers.authorization || '')) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    if (req.method === 'GET' && ['/site/state', '/reviews', '/gallery', '/offers/public'].includes(req.path)) {
+      const db = getFirebaseAdminFirestore();
+      if (db) {
+        void publicSnapshot(db).then(view => {
+          // Evergreen campaigns can create visitor timers and must use the
+          // normal transactional store, never the read-only projection.
+          if (req.path === '/offers/public' && view.offers.some(o => o.countdownMode === 'evergreen_visitor')) {
+            return initializePersistenceStore().then(() => next());
+          }
+          if (req.path !== '/offers/public') {
+            res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=30');
+          }
+          publicContext.run(view, () => next());
+        }).catch(() => res.status(503).json({ error: 'Database temporarily unavailable.', code: 'database_unavailable' }));
+        return;
+      }
     }
     // Wait for durable persistence before accepting requests; never successfully write to /tmp.
     void initializePersistenceStore().then(() => next()).catch((err) => {
@@ -2690,7 +2747,9 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
 
     if (isFirebaseTokenVerificationConfigured()) {
-      const fbAdmin = await verifyFirebaseAdminToken(token);
+      let unavailable = false;
+      const fbAdmin = await verifyFirebaseAdminToken(token, () => { unavailable = true; });
+      if (unavailable) return res.status(503).json({ error: 'Firestore temporarily unavailable. Check quota before retrying.' });
       if (fbAdmin) {
         clearAdminAuthRateLimit(clientIp, fbAdmin.email || emailHint);
         logAdminAuthDiagnostic({
@@ -2781,6 +2840,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
   const requireAdminRead = async (req: Request, res: Response, next: NextFunction) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
@@ -2790,6 +2850,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
   const requireAdminWrite = async (req: Request, res: Response, next: NextFunction) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
@@ -2802,6 +2863,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
   const requireCoreAdminRead = async (req: Request, res: Response, next: NextFunction) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
@@ -2814,6 +2876,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
 
   const requireCoreAdminWrite = async (req: Request, res: Response, next: NextFunction) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
@@ -2823,6 +2886,44 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     (req as Request & { admin?: AuthenticatedAdmin }).admin = admin;
     next();
   };
+
+  // One authenticated round trip per workspace refresh. Match individual route scopes.
+  app.get('/api/admin/workspace', requireAdminRead, async (req, res) => {
+    try {
+      const actor = (req as Request & { admin: AuthenticatedAdmin }).admin;
+      await initializePersistenceStore();
+      const common = {
+        offers: { offers: await getAdminAllOffers(), dubaiDate: getDubaiDateIso() },
+        analytics: await getAdminAnalyticsDashboard(),
+        promoSettings: { settings: await getPromotionSettings() },
+      };
+      if (actor.role === 'offer_admin') return res.json(common);
+      const store = readLocalStore();
+      const settings = await getWebsiteSettings();
+      const conversations = [...(store.supportConversations || [])].sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
+      const scratch = await getScratchAdminOverview().catch(() => null);
+      return res.json({
+        ...common, scratch,
+        bookings: await getAdminBookingsAndCustomers(),
+        support: await getAdminSupportInquiries(),
+        packages: { packages: await getEffectivePackages() },
+        siteSettings: { settings },
+        notifications: await getAdminNotifications(),
+        revenue: await getAdminRevenueReport(),
+        reviews: await getAdminCustomerReviews(),
+        gallery: { gallery: [...store.galleryItems].sort((a,b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100)) },
+        payments: { payments: [...store.paymentRecords].sort((a,b) => b.createdAt.localeCompare(a.createdAt)) },
+        logs: { logs: [...store.activityLogs].sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0,200) },
+        supportConvs: {
+          conversations, supportOnline: settings.supportOnline !== false,
+          totalUnreadCount: conversations.reduce((n,c) => n + (Number(c.unreadCount) || (c.unreadByAdmin ? 1 : 0)), 0),
+        },
+        dbStatus: { storageMode, firebaseConnected: storageMode === 'firestore', lastHydratedAt },
+      });
+    } catch {
+      return res.status(503).json({ error: 'Workspace temporarily unavailable. Check Firestore usage and refresh.' });
+    }
+  });
 
   app.get('/api/admin/offers', requireAdminRead, async (_req, res) => {
     try {
@@ -3939,6 +4040,13 @@ function generateBookingReference(): string {
   return `DXB-${datePart}-${randPart}`;
 }
 
+function assertBookingQuantities(adults: unknown = 1, children: unknown = 0, older: unknown = 0, vehicle: unknown = false) {
+  if (![adults, children, older].every(n => typeof n === 'number' && Number.isSafeInteger(n)) ||
+      Number(adults) < 1 || Number(children) < 0 || Number(children) > 20 ||
+      Number(older) < 0 || Number(older) > 20 || Number(adults) + Number(older) > 40 ||
+      typeof vehicle !== 'boolean') throw new Error('Invalid guest count or vehicle selection.');
+}
+
 export async function createServerBooking(params: {
   packageId?: string;
   travelDate?: string;
@@ -3963,6 +4071,8 @@ export async function createServerBooking(params: {
 }) {
   const visitorTimers = params.visitorKey ? await getOrCreateVisitorOfferTimers(params.visitorKey) : {};
   const visitorExpiries = timersToExpiryMap(visitorTimers);
+  assertBookingQuantities(params.adults, params.smallChildren, params.olderChildren, params.privateVehicle);
+  if (String(params.couponCode || '').length > 128) throw new Error('Invalid coupon code.');
   let scratchToRedeem: Parameters<typeof redeemScratchCouponInFirestore>[1] | null = null;
   return withStoreLock(async () => {
     const effectivePackages = await getEffectivePackages();
@@ -4073,10 +4183,13 @@ export async function createServerBooking(params: {
       throw new Error(pricing.guestLimitError);
     }
 
-    if (cleanCoupon && pricing.couponStatus === 'invalid') {
+    if (cleanCoupon && (pricing.couponStatus !== 'applied' || pricing.promotionalSavingsAed <= 0)) {
       throw new Error(`Coupon "${cleanCoupon}" is expired, inactive, or not valid for this booking.`);
     }
 
+    if (params.offerId && !cleanCoupon && params.offerId !== pricing.appliedOfferId) {
+      throw new Error('Offer is no longer available. Please refresh your booking.');
+    }
     const bookingReference = generateBookingReference();
     const shouldRedeemOffer = Boolean(pricing.appliedOfferId && pricing.promotionalSavingsAed > 0);
 

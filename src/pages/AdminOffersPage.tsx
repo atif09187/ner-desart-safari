@@ -38,11 +38,10 @@ import { formatDubaiDateTimeLabel, getDubaiLocalInputValue } from '../lib/dubai-
 import { isFirebaseClientConfigured } from '../lib/firebase';
 import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 import {
-  getCurrentFirebaseAdminSession,
+  AdminUnavailable,
   VerificationRequired,
   signInAdminWithFirebase,
   signOutFirebaseAdmin,
-  subscribeAdminFirebaseEvents,
   subscribeFirebaseAuthChanges,
 } from '../services/firebase-service';
 import {
@@ -435,128 +434,47 @@ export function AdminOffersPage() {
       return;
     }
 
-    const validateAndApplyIdentity = async (
-      identity: Awaited<ReturnType<typeof getCurrentFirebaseAdminSession>>
-    ) => {
-      if (!identity) {
-        if (active) {
-          setAdminToken(null);
-          setAdminIdentityEmail('');
-        }
-        return;
-      }
-      try {
-        const sessionResp = await fetch('/api/admin/auth/session', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${identity.idToken}`,
-          },
-          body: JSON.stringify({ email: identity.email }),
-          cache: 'no-store',
-        });
-        if (!sessionResp.ok) {
-          if (sessionResp.status === 401 || sessionResp.status === 403) await signOutFirebaseAdmin().catch(() => {});
-          else if (active) setAuthError('Database temporarily unavailable. Please try signing in again.');
-          if (active) {
-            setAdminToken(null);
-            setAdminIdentityEmail('');
-          }
-          return;
-        }
-        if (active) {
-          setAdminToken(identity.idToken);
-          setAdminIdentityEmail(identity.email);
-        }
-      } catch {
-        if (active) {
-          setAdminToken(null);
-          setAdminIdentityEmail('');
-        }
-      }
-    };
-
-    void getCurrentFirebaseAdminSession()
-      .then((identity) => validateAndApplyIdentity(identity))
-      .catch(() => {
-        if (active) {
-          setAdminToken(null);
-          setAdminIdentityEmail('');
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setAuthChecking(false);
-        }
-      });
-
+    // Identity has already been verified by the session endpoint.
     const unsub = subscribeFirebaseAuthChanges((identity) => {
-      void validateAndApplyIdentity(identity);
+      if (!active) return;
+      setAdminToken(identity?.idToken ?? null);
+      setAdminIdentityEmail(identity?.email ?? '');
+      setAuthChecking(false);
     });
-
     return () => {
       active = false;
       unsub();
     };
   }, [loadAuthStatus]);
 
+  const [syncWarning, setSyncWarning] = useState('');
   const loadAdminWorkspace = useCallback(async (token: string) => {
     setDataLoading(true);
     try {
       const headers = { Authorization: `Bearer ${token}` };
-      const [
-        offersResp,
-        analyticsResp,
-        scratchResp,
-        bookingsResp,
-        supportResp,
-        packagesResp,
-        siteSettingsResp,
-        promoSettingsResp,
-        notificationsResp,
-        revenueResp,
-        reviewsResp,
-        galleryResp,
-        paymentsResp,
-        logsResp,
-        supportConvsResp,
-        dbStatusResp,
-      ] = await Promise.all([
-        fetch('/api/admin/offers', { headers, cache: 'no-store' }),
-        fetch('/api/admin/analytics', { headers, cache: 'no-store' }),
-        fetch('/api/admin/scratch', { headers, cache: 'no-store' }),
-        fetch('/api/admin/bookings', { headers, cache: 'no-store' }),
-        fetch('/api/admin/support', { headers, cache: 'no-store' }),
-        fetch('/api/admin/packages', { headers, cache: 'no-store' }),
-        fetch('/api/admin/site-settings', { headers, cache: 'no-store' }),
-        fetch('/api/admin/settings', { headers, cache: 'no-store' }),
-        fetch('/api/admin/notifications', { headers, cache: 'no-store' }),
-        fetch('/api/admin/reports/revenue', { headers, cache: 'no-store' }),
-        fetch('/api/admin/reviews', { headers, cache: 'no-store' }),
-        fetch('/api/admin/gallery', { headers, cache: 'no-store' }),
-        fetch('/api/admin/payments', { headers, cache: 'no-store' }),
-        fetch('/api/admin/activity-logs', { headers, cache: 'no-store' }),
-        fetch('/api/admin/support-conversations', { headers, cache: 'no-store' }),
-        fetch('/api/admin/database/status', { headers, cache: 'no-store' }),
-      ]);
-      if (offersResp.status === 401 || offersResp.status === 403) {
+      const response = await fetch('/api/admin/workspace', { headers, cache: 'no-store' });
+      if (response.status === 401 || response.status === 403) {
         clearWorkspaceState();
-        setAuthError('Your session has expired. Please sign in again.');
+        setAuthError('Unable to verify access. Check Firebase availability and your admin account.');
         return;
       }
-      if (offersResp.ok) {
-        const { data: oData } = await readJsonSafe<{ offers: DynamicOffer[]; dubaiDate: string }>(offersResp);
+      if (!response.ok) throw new Error('Workspace unavailable');
+      const data = await response.json() as Record<string, unknown>;
+      if (!data.offers) throw new Error('Incomplete workspace');
+      setSyncWarning(data.scratch === null ? 'Scratch history unavailable. Refresh before making changes.' : '');
+      if (data.offers) {
+        const oData = data.offers as { offers: DynamicOffer[]; dubaiDate: string };
         if (oData) {
           setOffersList(oData.offers || []);
           setDubaiDate(oData.dubaiDate || '');
         }
       }
-      if (analyticsResp.ok) {
-        const { data: aData } = await readJsonSafe<AdminAnalyticsDashboard>(analyticsResp);
+      if (data.analytics) {
+        const aData = data.analytics as AdminAnalyticsDashboard;
         if (aData) setAnalytics(aData);
       }
-      if (scratchResp.ok) {
-        const { data: sData } = await readJsonSafe<ScratchAdminOverview>(scratchResp);
+      if (data.scratch) {
+        const sData = data.scratch as ScratchAdminOverview;
         if (sData) {
           setScratchOverview(sData);
           if (sData.settings) {
@@ -564,74 +482,74 @@ export function AdminOffersPage() {
           }
         }
       }
-      if (bookingsResp.ok) {
-        const { data: bData } = await readJsonSafe<{
+      if (data.bookings) {
+        const bData = data.bookings as {
           bookings: BookingRecord[];
           customers: CustomerSummaryRecord[];
           stats: AdminBookingStats;
-        }>(bookingsResp);
+        };
         if (bData) {
           setBookingsList(bData.bookings || []);
           setCustomersList(bData.customers || []);
           setBookingStats(bData.stats || null);
         }
       }
-      if (supportResp.ok) {
-        const { data: supData } = await readJsonSafe<{
+      if (data.support) {
+        const supData = data.support as {
           inquiries: SupportInquiryRecord[];
-        }>(supportResp);
+        };
         if (supData) setSupportInquiries(supData.inquiries || []);
       }
-      if (packagesResp.ok) {
-        const { data: pData } = await readJsonSafe<{ packages: ManagedSafariPackage[] }>(packagesResp);
+      if (data.packages) {
+        const pData = data.packages as { packages: ManagedSafariPackage[] };
         if (pData) setAdminPackages(pData.packages || []);
       }
-      if (siteSettingsResp.ok) {
-        const { data: ssData } = await readJsonSafe<{ settings: SiteSettings }>(siteSettingsResp);
+      if (data.siteSettings) {
+        const ssData = data.siteSettings as { settings: SiteSettings };
         if (ssData) setWebsiteSettings(ssData.settings || null);
       }
-      if (promoSettingsResp.ok) {
-        const { data: psData } = await readJsonSafe<{ settings: PromotionSettings }>(promoSettingsResp);
+      if (data.promoSettings) {
+        const psData = data.promoSettings as { settings: PromotionSettings };
         if (psData?.settings) {
           setPromotionSettingsDraft(psData.settings);
         }
       }
-      if (notificationsResp.ok) {
-        const { data: nData } = await readJsonSafe<{
+      if (data.notifications) {
+        const nData = data.notifications as {
           notifications: AdminNotificationRecord[];
           unreadCount: number;
-        }>(notificationsResp);
+        };
         if (nData) {
           setNotificationsList(nData.notifications || []);
           setUnreadNotificationsCount(Number(nData.unreadCount) || 0);
         }
       }
-      if (revenueResp.ok) {
-        const { data: rData } = await readJsonSafe<RevenueReportSummary>(revenueResp);
+      if (data.revenue) {
+        const rData = data.revenue as RevenueReportSummary;
         if (rData) setRevenueReport(rData);
       }
-      if (reviewsResp.ok) {
-        const { data: revData } = await readJsonSafe<{ reviews: CustomerReview[] }>(reviewsResp);
+      if (data.reviews) {
+        const revData = data.reviews as { reviews: CustomerReview[] };
         if (revData) setReviewsList(revData.reviews || []);
       }
-      if (galleryResp.ok) {
-        const { data: gData } = await readJsonSafe<{ gallery: ManagedGalleryAsset[] }>(galleryResp);
+      if (data.gallery) {
+        const gData = data.gallery as { gallery: ManagedGalleryAsset[] };
         if (gData) setGalleryItems(gData.gallery || []);
       }
-      if (paymentsResp.ok) {
-        const { data: pData } = await readJsonSafe<{ payments: PaymentRecord[] }>(paymentsResp);
+      if (data.payments) {
+        const pData = data.payments as { payments: PaymentRecord[] };
         if (pData) setPaymentRecords(pData.payments || []);
       }
-      if (logsResp.ok) {
-        const { data: lData } = await readJsonSafe<{ logs: AdminActivityLog[] }>(logsResp);
+      if (data.logs) {
+        const lData = data.logs as { logs: AdminActivityLog[] };
         if (lData) setActivityLogs(lData.logs || []);
       }
-      if (supportConvsResp.ok) {
-        const { data: scData } = await readJsonSafe<{
+      if (data.supportConvs) {
+        const scData = data.supportConvs as {
           conversations: AdminSupportThreadItem[];
           supportOnline?: boolean;
           totalUnreadCount?: number;
-        }>(supportConvsResp);
+        };
         if (scData) {
           const convs = scData.conversations || [];
           setSupportConversations(convs);
@@ -653,12 +571,12 @@ export function AdminOffersPage() {
           });
         }
       }
-      if (dbStatusResp.ok) {
-        const { data: dbData } = await readJsonSafe<{
+      if (data.dbStatus) {
+        const dbData = data.dbStatus as {
           storageMode?: string;
           firebaseConnected?: boolean;
           lastHydratedAt?: string | null;
-        }>(dbStatusResp);
+        };
         if (dbData) {
           const connected = Boolean(dbData.firebaseConnected);
           setDatabaseStatus({
@@ -671,7 +589,8 @@ export function AdminOffersPage() {
         }
       }
     } catch {
-      setActionMessage({ type: 'err', text: 'Failed to refresh workspace data from server.' });
+      setDatabaseStatus({ connected: false, storageMode: 'unavailable', message: 'Refresh failed. Check Firestore usage.' });
+      setSyncWarning('Refresh failed. Counts and lists may be incomplete. Check Firestore usage before retrying.');
     } finally {
       setDataLoading(false);
     }
@@ -683,18 +602,10 @@ export function AdminOffersPage() {
 
     const refreshTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadAdminWorkspace(adminToken);
-    }, 45_000);
-
-    let fbUnsub: (() => void) | undefined;
-    if (isFirebaseClientConfigured()) {
-      fbUnsub = subscribeAdminFirebaseEvents(() => {
-        void loadAdminWorkspace(adminToken);
-      });
-    }
+    }, 120_000);
 
     return () => {
       window.clearInterval(refreshTimer);
-      fbUnsub?.();
     };
   }, [adminToken, loadAdminWorkspace]);
 
@@ -733,7 +644,7 @@ export function AdminOffersPage() {
       try {
         identity = await signInAdminWithFirebase(normalizedEmail, authPassword);
       } catch (err) {
-        if (err instanceof VerificationRequired) throw err;
+        if (err instanceof VerificationRequired || err instanceof AdminUnavailable) throw err;
         const failResp = await fetch('/api/admin/auth/failure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -751,21 +662,6 @@ export function AdminOffersPage() {
           );
         }
         throw err instanceof Error ? err : new Error('Invalid email address or password.');
-      }
-
-      const sessionResp = await fetch('/api/admin/auth/session', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${identity.idToken}`,
-        },
-        body: JSON.stringify({ email: identity.email || normalizedEmail }),
-        cache: 'no-store',
-      });
-      if (!sessionResp.ok) {
-        await signOutFirebaseAdmin().catch(() => {});
-        const { data: sessionData } = await readJsonSafe<{ error?: string }>(sessionResp);
-        throw new Error(extractApiErrorMessage(sessionData, 'Invalid email address or password.'));
       }
 
       setAdminToken(identity.idToken);
@@ -1872,6 +1768,7 @@ export function AdminOffersPage() {
           </div>
         )}
 
+        {syncWarning && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{syncWarning}</p>}
         {actionMessage && (
           <div
             role="status"

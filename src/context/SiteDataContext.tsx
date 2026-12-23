@@ -141,14 +141,14 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [companyReviews, setCompanyReviews] = useState<CustomerReview[]>([]);
   const [googleReviews, setGoogleReviews] = useState<CustomerReview[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
-  const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
+  const realtimeConnected = false;
   const [firebaseConnectionState, setFirebaseConnectionState] = useState<FirebaseConnectionState>(
     () => getInitialFirebaseConnectionState()
   );
 
   const [scratchSettings, setScratchSettings] = useState<ScratchSettings>(DEFAULT_SCRATCH_SETTINGS);
   const [scratchClaim, setScratchClaim] = useState<ScratchClaim | null>(() => loadStoredScratchClaim());
-  const [scratchCanScratch, setScratchCanScratch] = useState<boolean>(true);
+  const [scratchCanScratch, setScratchCanScratch] = useState<boolean>(false);
   const [scratchRemainingToday, setScratchRemainingToday] = useState<number>(1);
   const [scratchModalOpen, setScratchModalOpen] = useState<boolean>(false);
 
@@ -159,7 +159,7 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
         cache: 'no-store',
         credentials: 'same-origin',
       });
-      if (!resp.ok) return;
+      if (!resp.ok) { setScratchCanScratch(false); return; }
       const { data } = await readJsonSafe<ScratchPublicState>(resp);
       if (!data) return;
       if (data.settings) {
@@ -327,56 +327,15 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   }, [refreshPublicOffers, refreshPublicReviews, refreshScratchState, refreshSiteState]);
 
   useEffect(() => {
-    refreshSiteData();
+    if (!/^\/admin(?:\/|$)/.test(window.location.pathname)) refreshSiteData();
   }, [refreshSiteData]);
 
-  // Real-time Firestore updates, with bounded visible-tab polling for API-only data.
+  // The server owns data access. Avoid duplicate listeners and polling in admin tabs.
   useEffect(() => {
-    let refreshDebounce: ReturnType<typeof setTimeout> | undefined;
-    let disposed = false;
-    const fbUnsubs: Array<() => void> = [];
-
-    if (isFirebaseClientConfigured()) {
-      void import('../services/firebase-service').then((fb) => {
-        if (disposed) return;
-        void fb.testFirebaseConnection().then((state) => {
-          if (disposed) return;
-          setFirebaseConnectionState(state);
-          if (!state.connected) {
-            return;
-          }
-          setRealtimeConnected(true);
-          fbUnsubs.push(fb.subscribePublicOfferChanges(() => {
-            if (refreshDebounce) clearTimeout(refreshDebounce);
-            refreshDebounce = setTimeout(() => {
-              void Promise.all([refreshPublicOffers(), refreshScratchState()]);
-            }, 500);
-          }));
-          fbUnsubs.push(
-            fb.subscribePublicSiteSettings((settingsPatch) => {
-              setSiteSettings((prev) => ({ ...prev, ...settingsPatch }));
-            })
-          );
-          fbUnsubs.push(
-            fb.subscribePublicGallery((items) => {
-              setAllGallery(items);
-            })
-          );
-          fbUnsubs.push(
-            fb.subscribePublicPackages(() => { void refreshSiteState(); })
-          );
-        });
-      }).catch(() => {
-        // Non-fatal fallback to server API + SSE
-      });
-    }
-
+    if (/^\/admin(?:\/|$)/.test(window.location.pathname)) return;
     const pollTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void Promise.all([refreshSiteState(), refreshPublicOffers(), refreshScratchState(), refreshPublicReviews()]);
-      }
-    }, 60_000);
-
+      if (document.visibilityState === 'visible') refreshSiteData();
+    }, 180_000);
     // Precision expiry prune every 1s
     const expiryPruneTimer = window.setInterval(() => {
       const expMap = buildExpiryMap(visitorTimersRef.current);
@@ -398,16 +357,10 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     }, 1000);
 
     return () => {
-      disposed = true;
       window.clearInterval(expiryPruneTimer);
       window.clearInterval(pollTimer);
-      if (refreshDebounce) clearTimeout(refreshDebounce);
-      setRealtimeConnected(false);
-      for (const unsub of fbUnsubs) {
-        unsub();
-      }
     };
-  }, [refreshPublicOffers, refreshPublicReviews, refreshScratchState, refreshSiteState]);
+  }, [refreshSiteData]);
 
   const visitorExpiries = useMemo(() => buildExpiryMap(visitorTimers), [visitorTimers]);
 

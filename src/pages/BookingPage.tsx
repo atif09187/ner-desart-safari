@@ -1368,7 +1368,7 @@ export function BookingPage() {
           </>
         )}
 
-        <div className="mt-6 lg:mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12">
+        <div className="mt-4 sm:mt-6 lg:mt-8 grid grid-cols-1 gap-4 sm:gap-8 lg:grid-cols-12">
           {/* Main 3-Step Interactive Booking Workspace */}
           <div className="lg:col-span-8 rounded-2xl border border-[#D2C0A4] bg-white p-5 sm:p-8 shadow-sm">
             {submittedBooking ? (
@@ -1553,7 +1553,7 @@ export function BookingPage() {
                             key={cat.id}
                             type="button"
                             onClick={() => setPkgCategoryFilter(cat.id)}
-                            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer min-h-[38px] whitespace-nowrap ${
+                            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer min-h-[44px] sm:min-h-[38px] whitespace-nowrap ${
                               pkgCategoryFilter === cat.id
                                 ? 'border-[#141210] bg-[#141210] text-white'
                                 : 'border-[#D2C0A4] bg-[#FAF7F2] text-[#141210] hover:bg-[#F2ECE1]'
@@ -1658,7 +1658,7 @@ export function BookingPage() {
                           >
                             <div className="flex flex-col sm:flex-row sm:items-stretch">
                               {/* Small Landscape Thumbnail */}
-                              <div className="img-reveal relative aspect-[16/9] sm:aspect-auto sm:w-44 md:w-48 shrink-0 overflow-hidden bg-[#221E1A]">
+                              <div className="img-reveal relative aspect-[2/1] sm:aspect-auto sm:w-44 md:w-48 shrink-0 overflow-hidden bg-[#221E1A]">
                                 <OptimizedImage
                                   src={locPkg.coverImage}
                                   alt={locPkg.coverAlt}
@@ -1681,7 +1681,7 @@ export function BookingPage() {
                               </div>
 
                               {/* Content & Actions */}
-                              <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+                              <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 p-3 sm:p-4">
                                 <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                                   <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-2">
@@ -1733,7 +1733,7 @@ export function BookingPage() {
                                     type="button"
                                     aria-expanded={isExpanded}
                                     onClick={() => toggleCardExpanded(rawPkg.id)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[38px]"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#D2C0A4] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[44px] sm:min-h-[38px]"
                                   >
                                     <span>
                                       {isExpanded
@@ -1750,7 +1750,7 @@ export function BookingPage() {
                                   <button
                                     type="button"
                                     onClick={() => handleSelectPackageAndAdvance(rawPkg.id)}
-                                    className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#B8531E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#943F13] cursor-pointer min-h-[38px] whitespace-nowrap"
+                                    className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#B8531E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#943F13] cursor-pointer min-h-[44px] sm:min-h-[38px] whitespace-nowrap"
                                   >
                                     <span>{t.booking.step1.selectLabel}</span>
                                     <ArrowRight

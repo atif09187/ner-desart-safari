@@ -107,7 +107,7 @@ export function HomePage() {
             </Link>
           </div>
 
-          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:mt-10 sm:gap-6 sm:grid-cols-2 lg:grid-cols-4">
             {dynamicCategoryCards.map((cat, idx) => (
               <div
                 key={cat.id}
@@ -121,7 +121,7 @@ export function HomePage() {
                 >
                   <Link
                     to={cat.routePath}
-                    className="img-reveal relative block aspect-[4/3] w-full overflow-hidden bg-[#221E1A]"
+                    className="img-reveal relative block aspect-[16/9] sm:aspect-[4/3] w-full overflow-hidden bg-[#221E1A]"
                   >
                     <OptimizedImage
                       src={cat.image}
@@ -140,7 +140,7 @@ export function HomePage() {
                     </span>
                   </Link>
 
-                  <div className="flex flex-1 flex-col p-5">
+                  <div className="flex flex-1 flex-col p-4 sm:p-5">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-[#5D554B]">
                       <Clock className="h-3.5 w-3.5 text-[#B8531E] shrink-0" aria-hidden="true" />
                       <span>{cat.timingSummary}</span>
@@ -239,7 +239,7 @@ export function HomePage() {
             </p>
           </div>
 
-          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:mt-10 sm:gap-6 sm:grid-cols-2 lg:grid-cols-4">
             {EXPERIENCE_HIGHLIGHTS.map((rawExp, idx) => {
               const exp = getLocalizedExperienceHighlight(rawExp, language);
               return (

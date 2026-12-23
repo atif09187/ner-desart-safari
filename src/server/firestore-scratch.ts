@@ -953,8 +953,8 @@ export async function getScratchAdminOverviewFromFirestore(
   const [settingsSnap, rewardsSnap, redemptionsSnap, claimsTodaySnap] = await Promise.all([
     db.collection('scratch_settings').doc('default').get(),
     db.collection('scratch_rewards').get(),
-    db.collection('scratch_redemptions').limit(100).get(),
-    db.collection('scratch_claims').where('dubaiDate', '==', dubaiDate).get(),
+    db.collection('scratch_redemptions').orderBy('redeemedAt', 'desc').limit(100).get(),
+    db.collection('scratch_claims').where('dubaiDate', '==', dubaiDate).count().get(),
   ]);
 
   const settings = normalizeScratchSettings(
@@ -982,7 +982,7 @@ export async function getScratchAdminOverviewFromFirestore(
     settings,
     rewards,
     redemptions,
-    claimsCountToday: claimsTodaySnap.size,
+    claimsCountToday: claimsTodaySnap.data().count,
     dubaiDate,
   };
 }

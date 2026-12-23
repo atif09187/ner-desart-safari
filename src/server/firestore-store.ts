@@ -671,9 +671,14 @@ function normalizeFirestoreValue<T>(value: T): T {
 
 export async function hydrateStoreFromFirestore(
   db: Firestore,
-  defaults: SyncStoreState
+  defaults: SyncStoreState,
+  publicOnly = false
 ): Promise<HydratedFirestoreResult> {
   const fetchCollection = async <T extends Record<string, unknown>>(name: string): Promise<T[]> => {
+    // Scratch has its own transactional repository. Never hydrate visitor
+    // claims or redemption histories into unrelated API calls.
+    if (name === 'scratch_claims' || name === 'scratch_redemptions') return [];
+    if (publicOnly && !['packages', 'gallery', 'testimonials', 'offers', 'reviews'].includes(name)) return [];
     const snap = await db.collection(name).get();
     return snap.docs.map((d) => ({ ...normalizeFirestoreValue(d.data() as T), id: d.id }));
   };

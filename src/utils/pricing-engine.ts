@@ -506,10 +506,11 @@ export function calculateBookingPrice(input: PricingCalculationInput): PricingBr
   }
 
   // 2. Explicit selectedOfferId (e.g., clicked from Featured Banner or Offer Card)
-  if (!appliedOffer && selectedOfferId) {
+  if (!cleanCoupon && !appliedOffer && selectedOfferId) {
     const matched = offers.find(
       (o) =>
         o.id === selectedOfferId &&
+        !o.couponCode?.trim() &&
         isOfferEligibleForPackage(
           o,
           pkg.id,
@@ -525,7 +526,7 @@ export function calculateBookingPrice(input: PricingCalculationInput): PricingBr
   }
 
   // 3. Auto-apply best eligible non-coupon promotion (respecting priority & non-stacking)
-  if (!appliedOffer) {
+  if (!cleanCoupon && !appliedOffer) {
     const autoCandidates = offers
       .filter(
         (o) =>
