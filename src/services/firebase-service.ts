@@ -1,6 +1,7 @@
 import {
   onAuthStateChanged,
   onIdTokenChanged,
+  sendEmailVerification,
   signInWithEmailAndPassword,
   signOut,
   type User,
@@ -177,6 +178,9 @@ export function subscribeFirebaseAuthChanges(
   });
 }
 
+export class VerificationRequired extends Error {}
+const verificationSentAt = new Map<string, number>();
+
 export async function signInAdminWithFirebase(
   email: string,
   password: string
@@ -210,10 +214,25 @@ export async function signInAdminWithFirebase(
   }
 
   if (!user.emailVerified) {
-    await signOut(auth).catch(() => {});
-    throw new Error(
-      'Please verify your email address first. Check your inbox (and Spam/Junk), confirm your email, then sign in again.'
-    );
+    let message = 'A verification email was requested recently. Check your inbox and Spam or try again after one minute.';
+    try {
+      const last = verificationSentAt.get(user.uid);
+      if (!last || Date.now() - last >= 60000) {
+        await sendEmailVerification(user);
+        verificationSentAt.set(user.uid, Date.now());
+        message = 'Verification email sent. Check your inbox and Spam, open the link, then sign in again.';
+      }
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      message = code === 'auth/too-many-requests'
+        ? 'Firebase has temporarily limited verification emails. Please wait before trying again.'
+        : code === 'auth/network-request-failed'
+          ? 'Network error while requesting verification. Check your connection and sign in again.'
+          : 'Could not send verification email. Please try signing in again later.';
+    } finally {
+      await signOut(auth).catch(() => {});
+    }
+    throw new VerificationRequired(message);
   }
 
   const identity = await resolveAdminIdentityFromUser(user, true);
