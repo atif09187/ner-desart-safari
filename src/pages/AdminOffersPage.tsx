@@ -39,6 +39,7 @@ import { isFirebaseClientConfigured } from '../lib/firebase';
 import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
 import {
   getCurrentFirebaseAdminSession,
+  VerificationRequired,
   signInAdminWithFirebase,
   signOutFirebaseAdmin,
   subscribeAdminFirebaseEvents,
@@ -732,6 +733,7 @@ export function AdminOffersPage() {
       try {
         identity = await signInAdminWithFirebase(normalizedEmail, authPassword);
       } catch (err) {
+        if (err instanceof VerificationRequired) throw err;
         const failResp = await fetch('/api/admin/auth/failure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
