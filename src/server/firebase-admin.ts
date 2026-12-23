@@ -121,6 +121,15 @@ function tryParseJsonServiceAccount(rawJson: string): Record<string, unknown> | 
 function parseServiceAccountFromEnv(): ServiceAccount | null {
   diagnostics.projectIdConfigured = Boolean(getFirebaseProjectId());
   diagnostics.databaseId = getFirebaseDatabaseId() || '(default)';
+  const clientProject = (process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  const serverProject = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const clientDb = (process.env.VITE_FIREBASE_DATABASE_ID || '').trim() || '(default)';
+  const serverDb = (process.env.FIREBASE_DATABASE_ID || '').trim() || clientDb;
+  if ((clientProject && serverProject && clientProject !== serverProject) ||
+      (process.env.VITE_FIREBASE_DATABASE_ID && clientDb !== serverDb)) {
+    recordAdminError('firebase_config_mismatch', 'Firebase client and server must use the same project and database.');
+    return null;
+  }
 
   const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
   if (rawJson) {
@@ -156,6 +165,11 @@ function parseServiceAccountFromEnv(): ServiceAccount | null {
     }
     diagnostics.projectIdConfigured = true;
     diagnostics.credentialsPresent = true;
+    const configuredProject = getFirebaseProjectId();
+    if (configuredProject && configuredProject !== projectId) {
+      recordAdminError('project_id_mismatch', 'Firebase service account and configured project IDs must match.');
+      return null;
+    }
     return { projectId, clientEmail, privateKey };
   }
 
@@ -219,15 +233,16 @@ let cachedAuthApp: App | null = null;
 let cachedAuthClient: Auth | null = null;
 
 function getVerificationAuth(): Auth | null {
-  const projectId = getFirebaseProjectId() || parseServiceAccountFromEnv()?.projectId || '';
-  if (!projectId) return null;
+  const serviceAccount = parseServiceAccountFromEnv();
+  const projectId = serviceAccount?.projectId || '';
+  if (!projectId || !serviceAccount) return null;
   if (cachedAuthClient) return cachedAuthClient;
   try {
     const existing = getApps().find((a) => a.name === AUTH_APP_NAME);
     if (existing) {
       cachedAuthApp = existing;
     } else {
-      cachedAuthApp = initializeApp({ projectId }, AUTH_APP_NAME);
+      cachedAuthApp = initializeApp({ projectId, credential: cert(serviceAccount) }, AUTH_APP_NAME);
     }
     cachedAuthClient = getAuth(cachedAuthApp);
     diagnostics.authReady = true;
@@ -259,7 +274,6 @@ export function getFirebaseAdminFirestore(): Firestore | null {
   const dbId = getFirebaseDatabaseId();
   const key = `${sa.projectId}::${sa.clientEmail}::${dbId || '(default)'}`;
   if (cachedFirestoreClient && cachedFirestoreKey === key) {
-    diagnostics.firestoreReady = true;
     return cachedFirestoreClient;
   }
   try {
@@ -279,7 +293,7 @@ export function getFirebaseAdminFirestore(): Firestore | null {
       ? getFirestore(cachedFirestoreApp, dbId)
       : getFirestore(cachedFirestoreApp);
     cachedFirestoreKey = key;
-    diagnostics.firestoreReady = true;
+    diagnostics.firestoreReady = false;
     diagnostics.lastErrorCode = null;
     diagnostics.lastErrorMessage = null;
     return cachedFirestoreClient;
@@ -293,6 +307,26 @@ export function getFirebaseAdminFirestore(): Firestore | null {
     );
     return null;
   }
+}
+
+export async function probeFirebaseFirestore(): Promise<FirebaseAdminDiagnostics> {
+  const db = getFirebaseAdminFirestore();
+  if (!db) {
+    diagnostics.firestoreReady = false;
+    return getFirebaseAdminDiagnostics();
+  }
+  try {
+    // Reading a nonexistent document still verifies a genuine authenticated connection.
+    await db.collection('test').doc('connection').get();
+    diagnostics.firestoreReady = true;
+    diagnostics.lastErrorCode = null;
+    diagnostics.lastErrorMessage = null;
+  } catch (err) {
+    diagnostics.firestoreReady = false;
+    const code = (err as { code?: string | number })?.code;
+    recordAdminError(String(code || 'firestore_probe_failed'), 'Cloud Firestore probe failed.');
+  }
+  return getFirebaseAdminDiagnostics();
 }
 
 export interface VerifiedFirebaseAdmin {
@@ -322,7 +356,7 @@ export async function verifyFirebaseAdminToken(
   if (!auth) return null;
 
   try {
-    const decoded = await auth.verifyIdToken(idToken, false);
+    const decoded = await auth.verifyIdToken(idToken, true);
     const email = String(decoded.email || '').trim().toLowerCase();
     const emailVerified = Boolean(decoded.email_verified);
     if (!email || !emailVerified) {
@@ -332,62 +366,26 @@ export async function verifyFirebaseAdminToken(
     const db = getFirebaseAdminFirestore();
     const configuredAdminEmail = getConfiguredAdminEmail();
 
-    if (db) {
-      const adminRef = db.collection('admins').doc(decoded.uid);
-      const snap = await adminRef.get();
-      if (snap.exists) {
-        const data = snap.data() as { role?: string; isActive?: boolean } | undefined;
-        if (!data || data.isActive !== true) return null;
-        const role = String(data.role || '').trim() as VerifiedFirebaseAdmin['role'];
-        if (!VALID_ROLES.has(role)) return null;
-        return {
-          uid: decoded.uid,
-          email,
-          role,
-          emailVerified: true,
-        };
+    // Require an active Firestore admin profile. An email hint is allowed only for
+    // initial bootstrap, never to bypass an existing disabled or invalid admin.
+    if (!db) return null;
+    const adminRef = db.collection('admins').doc(decoded.uid);
+    let snap = await adminRef.get();
+    if (!snap.exists && configuredAdminEmail && email === configuredAdminEmail) {
+      const nowIso = new Date().toISOString();
+      try {
+        await adminRef.create({ email, role: 'super_admin', isActive: true, createdAt: nowIso, updatedAt: nowIso });
+      } catch {
+        // Re-read after a concurrent bootstrap; never grant access on write failure.
       }
-
-      if (configuredAdminEmail && email === configuredAdminEmail) {
-        const nowIso = new Date().toISOString();
-        try {
-          await adminRef.create({
-            email,
-            role: 'super_admin',
-            isActive: true,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          });
-        } catch {
-          // Concurrent bootstrap race — safe to ignore if document was just created.
-        }
-        return {
-          uid: decoded.uid,
-          email,
-          role: 'super_admin',
-          emailVerified: true,
-        };
-      }
-    } else if (configuredAdminEmail && email === configuredAdminEmail) {
-      return {
-        uid: decoded.uid,
-        email,
-        role: 'super_admin',
-        emailVerified: true,
-      };
+      snap = await adminRef.get();
     }
-
-    const claimRole = String((decoded as Record<string, unknown>).role || '').trim() as VerifiedFirebaseAdmin['role'];
-    if (VALID_ROLES.has(claimRole)) {
-      return {
-        uid: decoded.uid,
-        email,
-        role: claimRole,
-        emailVerified: true,
-      };
-    }
-
-    return null;
+    if (!snap.exists) return null;
+    const data = snap.data() as { role?: string; isActive?: boolean; email?: string } | undefined;
+    if (!data || data.isActive !== true || (data.email && data.email.trim().toLowerCase() !== email)) return null;
+    const role = String(data.role || '').trim() as VerifiedFirebaseAdmin['role'];
+    if (!VALID_ROLES.has(role)) return null;
+    return { uid: decoded.uid, email, role, emailVerified: true };
   } catch (err) {
     console.warn(
       '[FirebaseAdmin] verifyIdToken failed:',
@@ -398,3 +396,4 @@ export async function verifyFirebaseAdminToken(
 }
 
 export { getApp };
+

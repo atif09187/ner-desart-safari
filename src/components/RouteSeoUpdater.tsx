@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getRouteSeoMeta } from '../seo/route-seo';
 import { useSiteData } from '../context/SiteDataContext';
+import { normalizeOrigin } from '../lib/site-url';
 
 function setMetaTag(attr: 'name' | 'property', key: string, content: string) {
   let el = document.head.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
@@ -25,6 +26,7 @@ export function RouteSeoUpdater() {
       faqs,
     });
     const siteUrl =
+      normalizeOrigin(import.meta.env.VITE_SITE_URL) ||
       (typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin.replace(/\/+$/, '')
         : '') ||
@@ -71,3 +73,4 @@ export function RouteSeoUpdater() {
 
   return null;
 }
+

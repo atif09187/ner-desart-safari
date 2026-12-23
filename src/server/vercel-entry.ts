@@ -1,8 +1,8 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { SAFARI_PACKAGES } from '../config/package-data';
 import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from '../lib/site-url';
-import { getFirebaseAdminDiagnostics } from './firebase-admin';
-import { initializePersistenceStore, registerOfferApiRoutes } from './offers-service';
+import { probeFirebaseFirestore } from './firebase-admin';
+import { registerOfferApiRoutes } from './offers-service';
 
 function escapeXmlAttr(str: string): string {
   return str
@@ -49,15 +49,15 @@ async function createVercelApp(): Promise<Express> {
     next(err);
   });
 
-  await initializePersistenceStore();
-  app.get('/api/health', (_req, res) => {
-    const diag = getFirebaseAdminDiagnostics();
+  app.get('/api/health', async (_req, res) => {
+    const diag = await probeFirebaseFirestore();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.json({
-      ok: true,
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(diag.firestoreReady ? 200 : 503).json({
+      ok: diag.firestoreReady,
       runtime: 'vercel',
       firebaseConfigured: diag.projectIdConfigured,
-      firestoreServerSyncConfigured: diag.credentialsPresent && diag.lastErrorCode === null,
+      firestoreServerSyncConfigured: diag.credentialsPresent && diag.firestoreReady,
       firestoreReady: diag.firestoreReady,
       credentialSource: diag.credentialSource,
       databaseId: diag.databaseId,
@@ -180,3 +180,4 @@ export default async function handler(req: Request, res: Response) {
     }
   }
 }
+

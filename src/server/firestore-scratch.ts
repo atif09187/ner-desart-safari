@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { getDubaiDateIso } from '../lib/dubai-time.ts';
 import type {
   ScratchAdminOverview,
@@ -254,67 +254,32 @@ export async function ensureScratchDefaultsInFirestore(
 
   const run = (async () => {
     const settingsRef = db.collection('scratch_settings').doc('default');
-    const [settingsSnap, rewardsProbeSnap] = await Promise.all([
-      settingsRef.get(),
-      db.collection('scratch_rewards').limit(1).get(),
-    ]);
-
-    const nowIso = new Date().toISOString();
-
-    if (!settingsSnap.exists) {
-      try {
-        await settingsRef.create({
-          isEnabled: defaultSettings.isEnabled !== false,
-          popupDelaySeconds: clampInt(defaultSettings.popupDelaySeconds, 0, 60, 3),
-          expiryMinutes: clampInt(defaultSettings.expiryMinutes, 1, 1440, 10),
-          dailyScratchLimit: clampInt(defaultSettings.dailyScratchLimit, 1, 20, 1),
-          soundEnabled: defaultSettings.soundEnabled !== false,
-          updatedAt: nowIso,
-        });
-        console.log('[ScratchFirestore] Initialized missing scratch_settings/default.');
-      } catch (err) {
-        if (!isAlreadyExistsError(err)) throw err;
-      }
-    }
-
-    if (rewardsProbeSnap.empty && defaultRewards.length > 0) {
-      const batch = db.batch();
-      for (const reward of defaultRewards) {
-        const ref = db.collection('scratch_rewards').doc(reward.id);
-        batch.create(ref, {
-          ...reward,
-          eligiblePackageIds: Array.isArray(reward.eligiblePackageIds)
-            ? reward.eligiblePackageIds
-            : [],
-          createdAt: reward.createdAt || nowIso,
-          updatedAt: reward.updatedAt || nowIso,
-        });
-      }
-      try {
-        await batch.commit();
-        console.log(
-          `[ScratchFirestore] Initialized ${defaultRewards.length} default scratch_rewards docs.`
-        );
-      } catch (err) {
-        if (!isAlreadyExistsError(err)) throw err;
-        // Concurrent cold-start race: create only the ones that don't already exist
+    const rewardsCol = db.collection('scratch_rewards');
+    // Initialize only once, atomically. An empty catalog with existing settings
+    // is intentional and must not recreate deleted rewards.
+    await db.runTransaction(async (tx) => {
+      const [settingsSnap, rewardsProbeSnap] = await Promise.all([
+        tx.get(settingsRef), tx.get(rewardsCol.limit(1)),
+      ]);
+      if (settingsSnap.exists) return;
+      const nowIso = new Date().toISOString();
+      tx.create(settingsRef, {
+        isEnabled: defaultSettings.isEnabled !== false,
+        popupDelaySeconds: clampInt(defaultSettings.popupDelaySeconds, 0, 60, 3),
+        expiryMinutes: clampInt(defaultSettings.expiryMinutes, 1, 1440, 10),
+        dailyScratchLimit: clampInt(defaultSettings.dailyScratchLimit, 1, 20, 1),
+        soundEnabled: defaultSettings.soundEnabled !== false,
+        updatedAt: nowIso,
+      });
+      if (rewardsProbeSnap.empty) {
         for (const reward of defaultRewards) {
-          try {
-            await db.collection('scratch_rewards').doc(reward.id).create({
-              ...reward,
-              eligiblePackageIds: Array.isArray(reward.eligiblePackageIds)
-                ? reward.eligiblePackageIds
-                : [],
-              createdAt: reward.createdAt || nowIso,
-              updatedAt: reward.updatedAt || nowIso,
-            });
-          } catch (singleErr) {
-            if (!isAlreadyExistsError(singleErr)) throw singleErr;
-          }
+          tx.create(rewardsCol.doc(reward.id), {
+            ...reward, eligiblePackageIds: reward.eligiblePackageIds || [],
+            createdAt: reward.createdAt || nowIso, updatedAt: reward.updatedAt || nowIso,
+          });
         }
       }
-    }
-
+    });
     initializedDbKeys.add(db);
   })();
 
@@ -648,7 +613,7 @@ export async function revealScratchRewardInFirestore(
       }
     }
 
-    const uniqueSuffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const uniqueSuffix = crypto.randomBytes(8).toString('hex').toUpperCase();
     const uniqueCode = `${chosen.couponCode.toUpperCase()}-${uniqueSuffix}`;
     const revealedAt = new Date(nowMs).toISOString();
     const expiresAt = new Date(nowMs + settings.expiryMinutes * 60_000).toISOString();
@@ -714,6 +679,9 @@ export async function findScratchCouponInFirestore(
     const claim = normalizeScratchClaim(docSnap.id, docSnap.data() as Record<string, unknown>);
     if (!claim) {
       return { claim: null, reward: null, errorReason: 'Invalid scratch coupon record.' };
+    }
+    if (!visitorKey || claim.visitorKey !== visitorKey) {
+      return { claim: null, reward: null, errorReason: 'This scratch coupon belongs to another visitor session.' };
     }
     if (claim.status === 'redeemed') {
       return {
@@ -797,7 +765,9 @@ export async function findScratchCouponInFirestore(
       }
     }
 
-    return { claim: activeClaim, reward, errorReason: null };
+    return activeClaim
+      ? { claim: activeClaim, reward, errorReason: null }
+      : { claim: null, reward: null, errorReason: 'Reveal your scratch reward before using this coupon.' };
   }
 
   return { claim: null, reward: null, errorReason: null };
@@ -808,7 +778,9 @@ export async function redeemScratchCouponInFirestore(
   params: {
     idempotencyKey?: string;
     rewardId: string;
-    claimId?: string | null;
+    claimId: string;
+    visitorKey: string;
+    expectedRewardDiscountAed: number;
     couponCode: string;
     bookingReference: string;
     customerIdentifier: string;
@@ -820,14 +792,15 @@ export async function redeemScratchCouponInFirestore(
     originalAmountAed: number;
     discountAmountAed: number;
     finalAmountAed: number;
-  }
+  },
+  existingTransaction?: Transaction
 ): Promise<ScratchRedemptionRecord> {
   const redemptionsCol = db.collection('scratch_redemptions');
   const rewardRef = db.collection('scratch_rewards').doc(params.rewardId);
   const claimRef = params.claimId ? db.collection('scratch_claims').doc(params.claimId) : null;
   const notifRef = db.collection('notifications').doc(`ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`);
 
-  return db.runTransaction(async (tx) => {
+  const redeem = async (tx: Transaction): Promise<ScratchRedemptionRecord> => {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
@@ -892,6 +865,11 @@ export async function redeemScratchCouponInFirestore(
       );
     }
 
+    if (!claimRef || !claimSnap) throw new ScratchServiceError('Scratch claim required.', 409, 'claim_missing');
+    if (currentReward.discountAed !== params.expectedRewardDiscountAed ||
+        (currentReward.eligiblePackageIds.length && !currentReward.eligiblePackageIds.includes('all') && !currentReward.eligiblePackageIds.includes(params.packageId))) {
+      throw new ScratchServiceError('Scratch reward changed. Please refresh the booking.', 409, 'reward_changed');
+    }
     if (claimRef && claimSnap) {
       if (!claimSnap.exists) {
         throw new ScratchServiceError('Scratch coupon claim not found.', 404, 'claim_not_found');
@@ -900,7 +878,8 @@ export async function redeemScratchCouponInFirestore(
         claimSnap.id,
         claimSnap.data() as Record<string, unknown>
       );
-      if (!currentClaim || currentClaim.status !== 'active') {
+      if (!currentClaim || currentClaim.status !== 'active' || currentClaim.visitorKey !== params.visitorKey ||
+          currentClaim.rewardId !== params.rewardId || currentClaim.uniqueCode !== params.couponCode) {
         throw new ScratchServiceError(
           'This scratch coupon has already been redeemed or expired.',
           409,
@@ -908,7 +887,6 @@ export async function redeemScratchCouponInFirestore(
         );
       }
       if (safeParseMs(currentClaim.expiresAt) <= nowMs) {
-        tx.update(claimRef, { status: 'expired' });
         throw new ScratchServiceError(
           'Your scratch coupon has expired.',
           409,
@@ -959,7 +937,8 @@ export async function redeemScratchCouponInFirestore(
     });
 
     return record;
-  });
+  };
+  return existingTransaction ? redeem(existingTransaction) : db.runTransaction(redeem);
 }
 
 export async function getScratchAdminOverviewFromFirestore(
@@ -1007,3 +986,4 @@ export async function getScratchAdminOverviewFromFirestore(
     dubaiDate,
   };
 }
+

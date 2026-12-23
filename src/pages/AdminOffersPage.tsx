@@ -455,7 +455,8 @@ export function AdminOffersPage() {
           cache: 'no-store',
         });
         if (!sessionResp.ok) {
-          await signOutFirebaseAdmin().catch(() => {});
+          if (sessionResp.status === 401 || sessionResp.status === 403) await signOutFirebaseAdmin().catch(() => {});
+          else if (active) setAuthError('Database temporarily unavailable. Please try signing in again.');
           if (active) {
             setAdminToken(null);
             setAdminIdentityEmail('');
@@ -664,7 +665,7 @@ export function AdminOffersPage() {
             storageMode: dbData.storageMode || (connected ? 'firestore' : 'local_fallback'),
             message: connected
               ? 'Connected to Cloud Firestore.'
-              : 'Server Firestore service account is not configured; local fallback store is active.',
+              : 'Server Firestore is unavailable. Changes cannot be saved until the database reconnects.',
           });
         }
       }
@@ -679,13 +680,9 @@ export function AdminOffersPage() {
     if (!adminToken) return;
     void loadAdminWorkspace(adminToken);
 
-    let eventSource: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      eventSource = new EventSource('/api/offers/stream');
-      eventSource.addEventListener('offers_updated', () => {
-        void loadAdminWorkspace(adminToken);
-      });
-    }
+    const refreshTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadAdminWorkspace(adminToken);
+    }, 45_000);
 
     let fbUnsub: (() => void) | undefined;
     if (isFirebaseClientConfigured()) {
@@ -695,7 +692,7 @@ export function AdminOffersPage() {
     }
 
     return () => {
-      eventSource?.close();
+      window.clearInterval(refreshTimer);
       fbUnsub?.();
     };
   }, [adminToken, loadAdminWorkspace]);
@@ -2069,7 +2066,7 @@ export function AdminOffersPage() {
                           storageMode: dbData.storageMode || (connected ? 'firestore' : 'local_fallback'),
                           message: connected
                             ? 'Connected to Cloud Firestore.'
-                            : 'Server Firestore service account is not configured; local fallback store is active.',
+                            : 'Server Firestore is unavailable. Changes cannot be saved until the database reconnects.',
                         });
                         setActionMessage({
                           type: connected || res.connected ? 'ok' : 'err',
@@ -2080,7 +2077,7 @@ export function AdminOffersPage() {
                               ? 'Server connected to Cloud Firestore.'
                               : res.connected
                               ? 'Firebase client connected. Add FIREBASE_SERVICE_ACCOUNT_JSON on server for direct server-side Firestore sync.'
-                              : 'Firebase Firestore is currently unreachable. Local fallback store remains active.',
+                              : 'Firebase Firestore is currently unreachable. Changes are blocked until reconnection.',
                         });
                         return;
                       }
@@ -2090,7 +2087,7 @@ export function AdminOffersPage() {
                     type: res.connected ? 'ok' : 'err',
                     text: res.connected
                       ? 'Firebase Firestore connection verified.'
-                      : res.message || 'Firebase is currently on standby. Local records remain active.',
+                      : res.message || 'Firebase is currently unavailable. Please check connection and retry.',
                   });
                 }}
                 onSyncDefaults={handleSyncDatabaseDefaults}
@@ -3679,3 +3676,4 @@ export function AdminOffersPage() {
     </div>
   );
 }
+

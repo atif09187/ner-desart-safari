@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'fs';
 import path from 'path';
 import type { Request, Response, NextFunction } from 'express';
@@ -7,7 +8,7 @@ import { CONTACT_CONFIG } from '../config/contact-config.ts';
 import { SAFARI_PACKAGES, SHARED_ADD_ONS, SafariPackage, calculatePackagePricing } from '../config/package-data.ts';
 import { GALLERY_LIST } from '../config/image-config.ts';
 import { CONFIGURED_OFFERS } from '../config/website-config.ts';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import {
   getFirebaseAdminDiagnostics,
   getFirebaseAdminFirestore,
@@ -33,6 +34,8 @@ import {
   computeStoreFirestoreDiff,
   ensureFirestoreDefaults,
   FirestorePersistenceError,
+  FirestoreStoreConflictError,
+  readStoreRevision,
   hydrateStoreFromFirestore,
   type SyncStoreState,
 } from './firestore-store.ts';
@@ -205,7 +208,10 @@ let storageMode: 'firestore' | 'local_fallback' = 'local_fallback';
 let firestoreAdminInstance: Firestore | null = null;
 let committedStore: LocalOffersStore | null = null;
 let pendingStore: LocalOffersStore | null = null;
-let inStoreLock = false;
+const mutationContext = new AsyncLocalStorage<boolean>();
+let storeRevision: string | null = null;
+let lastRefreshMs = 0;
+const allowLocalStore = () => !process.env.VERCEL && process.env.NODE_ENV !== 'production' && process.env.ALLOW_LOCAL_JSON_STORE === 'true';
 let pendingBroadcast = false;
 let lastHydratedAt: string | null = null;
 let lastInitSummary: {
@@ -213,7 +219,7 @@ let lastInitSummary: {
   createdCount: number;
   initializedCollections: string[];
 } | null = null;
-let initPromise: Promise<{ storageMode: 'firestore' | 'local_fallback'; lastHydratedAt: string | null }> | null = null;
+
 
 // Mutex queue for atomic store mutations (Firestore batch commit or local JSON file)
 let storeQueue: Promise<unknown> = Promise.resolve();
@@ -233,7 +239,7 @@ function emitOffersUpdatedEvent() {
 }
 
 function broadcastOffersUpdated() {
-  if (inStoreLock && storageMode === 'firestore') {
+  if (mutationContext.getStore() && storageMode === 'firestore') {
     pendingBroadcast = true;
     return;
   }
@@ -458,61 +464,56 @@ function sendScratchJsonError(res: Response, req: Request, endpoint: string, err
   }
 }
 
-function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = async (): Promise<T> => {
-    inStoreLock = true;
-    const isRemote = storageMode === 'firestore';
-    const prevSnapshot =
-      isRemote && committedStore
-        ? (safeDeepClone(committedStore) as LocalOffersStore)
-        : null;
-    pendingStore = null;
-    pendingBroadcast = false;
-    try {
-      const result = await fn();
-      if (storageMode === 'firestore' && firestoreAdminInstance && pendingStore) {
-        const ops = computeStoreFirestoreDiff(
-          prevSnapshot as unknown as SyncStoreState,
-          pendingStore as unknown as SyncStoreState,
-          aggregateCustomersFromBookings
-        );
-        try {
-          await commitFirestoreOps(firestoreAdminInstance, ops);
-        } catch (err) {
-          committedStore = prevSnapshot;
-          pendingStore = null;
-          pendingBroadcast = false;
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err
-              ? String((err as { code?: unknown }).code || '')
-              : 'commit_failed';
-          console.error(
-            `[FirestorePersistError] code=${code} collections=${ops.length} (state rolled back; client notified)`
-          );
-          throw new FirestorePersistenceError();
-        }
-        committedStore = pendingStore;
-        pendingStore = null;
-      }
-      if (pendingBroadcast) {
-        pendingBroadcast = false;
-        emitOffersUpdatedEvent();
-      }
-      return result;
-    } catch (err) {
-      if (isRemote && prevSnapshot) {
-        committedStore = prevSnapshot;
-      }
-      pendingStore = null;
-      pendingBroadcast = false;
-      throw err;
-    } finally {
-      inStoreLock = false;
-    }
-  };
-  const next = storeQueue.then(run, run);
+function enqueueStore<T>(fn: () => Promise<T>): Promise<T> {
+  const next = storeQueue.then(fn, fn);
   storeQueue = next.catch(() => undefined);
   return next;
+}
+
+function withStoreLock<T>(
+  fn: () => Promise<T>,
+  additionalWrites?: (tx: Transaction, result: T) => Promise<void>
+): Promise<T> {
+  return enqueueStore(async () => {
+    await refreshStore();
+    return mutationContext.run(true, async () => {
+      const previous = committedStore;
+      pendingStore = null;
+      pendingBroadcast = false;
+      try {
+        const result = await fn();
+        if (storageMode === 'firestore' && firestoreAdminInstance && pendingStore && previous) {
+          const ops = computeStoreFirestoreDiff(
+            previous as unknown as SyncStoreState,
+            pendingStore as unknown as SyncStoreState,
+            aggregateCustomersFromBookings
+          );
+          try {
+            storeRevision = await commitFirestoreOps(
+              firestoreAdminInstance, ops, storeRevision,
+              additionalWrites ? (tx) => additionalWrites(tx, result) : undefined
+            );
+          } catch (err) {
+            if (err instanceof ScratchServiceError || err instanceof FirestorePersistenceError) throw err;
+            console.error('[FirestorePersistError]', (err as { code?: unknown })?.code || 'unavailable');
+            throw new FirestorePersistenceError('Database could not save this request. Please try again.');
+          }
+          committedStore = pendingStore;
+          if (additionalWrites) lastRefreshMs = 0;
+        }
+        if (pendingBroadcast) emitOffersUpdatedEvent();
+        return result;
+      } catch (err) {
+        committedStore = previous;
+        // Force a fresh read after any failed commit, even if the caller retries immediately.
+        lastRefreshMs = 0;
+        throw err;
+      } finally {
+        pendingStore = null;
+        pendingBroadcast = false;
+      }
+    });
+  });
 }
 
 function mapLegacyOfferToDynamic(o: (typeof CONFIGURED_OFFERS)[number], index: number): DynamicOffer {
@@ -765,107 +766,71 @@ function readLocalFallbackFile(): LocalOffersStore {
   }
 }
 
-export async function initializePersistenceStore(forceRefresh = false): Promise<{
+async function refreshStore(forceRefresh = false): Promise<{
   storageMode: 'firestore' | 'local_fallback';
   lastHydratedAt: string | null;
 }> {
-  if (!forceRefresh && initPromise) {
-    return initPromise;
-  }
-
-  initPromise = (async () => {
-    const db = getFirebaseAdminFirestore();
-    if (db) {
-      const defaults = buildDefaultStore();
-      try {
-        const { state: hydrated, missingDefaults } = await hydrateStoreFromFirestore(
-          db,
-          defaults as unknown as SyncStoreState
-        );
-
-        try {
-          const initRes = await ensureFirestoreDefaults(
-            db,
-            missingDefaults,
-            defaults as unknown as SyncStoreState
-          );
-          if (initRes.createdCount > 0) {
-            lastInitSummary = {
-              initializedAt: new Date().toISOString(),
-              createdCount: initRes.createdCount,
-              initializedCollections: initRes.initializedCollections,
-            };
-            console.log(
-              `[Persistence] Idempotently initialized ${initRes.createdCount} missing default Firestore doc(s) across: ${initRes.initializedCollections.join(', ')}.`
-            );
-          }
-        } catch (initErr) {
-          console.warn(
-            '[Persistence] Non-fatal warning while creating missing default Firestore docs:',
-            initErr instanceof Error ? initErr.message : 'unknown'
-          );
-        }
-
-        firestoreAdminInstance = db;
-        storageMode = 'firestore';
-        committedStore = {
-          ...(hydrated as unknown as LocalOffersStore),
-          adminCredential: null,
-        };
-        pendingStore = null;
-        lastHydratedAt = new Date().toISOString();
-        console.log(
-          `[Persistence] Cloud Firestore is active as primary server database (offers=${committedStore.offers.length}, bookings=${committedStore.bookings.length}, reviews=${committedStore.reviews.length}, inquiries=${committedStore.supportInquiries.length}, chats=${committedStore.supportConversations.length}).`
-        );
-        return { storageMode, lastHydratedAt };
-      } catch (err) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code?: unknown }).code || '')
-            : 'hydrate_failed';
-        console.error(
-          `[Persistence] Failed to initialize Firestore server store (code=${code}); keeping local fallback active and will retry.`
-        );
-        firestoreAdminInstance = null;
-        storageMode = 'local_fallback';
-        committedStore = null;
-        pendingStore = null;
-        lastHydratedAt = null;
-        readLocalFallbackFile();
-        // Clear cached promise so subsequent requests can retry Firestore after transient failures.
-        initPromise = null;
-        return { storageMode, lastHydratedAt };
-      }
-    }
-
-    firestoreAdminInstance = null;
+  const db = getFirebaseAdminFirestore();
+  if (!db && allowLocalStore()) {
     storageMode = 'local_fallback';
+    firestoreAdminInstance = null;
     committedStore = null;
-    pendingStore = null;
-    lastHydratedAt = null;
-    console.warn(
-      '[Persistence] Server API running in local JSON fallback mode (add FIREBASE_SERVICE_ACCOUNT_JSON to enable direct server-side Firestore sync).'
-    );
     readLocalFallbackFile();
-    return { storageMode, lastHydratedAt };
-  })();
+    return { storageMode, lastHydratedAt: null };
+  }
+  if (!db) throw new FirestorePersistenceError('Database is temporarily unavailable. Please try again.');
+  try {
+    const current = await readStoreRevision(db);
+    if (!forceRefresh && committedStore && firestoreAdminInstance === db &&
+        current === storeRevision && Date.now() - lastRefreshMs < 30_000) {
+      return { storageMode, lastHydratedAt };
+    }
+    // If another instance writes during hydration, discard the mixed snapshot and retry.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = await readStoreRevision(db);
+      const defaults = buildDefaultStore();
+      const { state, missingDefaults } = await hydrateStoreFromFirestore(db, defaults as unknown as SyncStoreState);
+      const after = await readStoreRevision(db);
+      if (before !== after) continue;
+      const initRes = await ensureFirestoreDefaults(db, missingDefaults, defaults as unknown as SyncStoreState);
+      if (initRes.createdCount) {
+        lastInitSummary = { initializedAt: new Date().toISOString(), ...initRes };
+      }
+      firestoreAdminInstance = db;
+      storageMode = 'firestore';
+      committedStore = { ...(state as unknown as LocalOffersStore), adminCredential: null };
+      storeRevision = after;
+      lastRefreshMs = Date.now();
+      lastHydratedAt = new Date().toISOString();
+      return { storageMode, lastHydratedAt };
+    }
+    throw new FirestoreStoreConflictError();
+  } catch (err) {
+    lastRefreshMs = 0;
+    console.error('[Persistence] Firestore refresh failed:', (err as { code?: unknown })?.code || 'unavailable');
+    if (err instanceof FirestorePersistenceError) throw err;
+    throw new FirestorePersistenceError('Database is temporarily unavailable. Please try again.');
+  }
+}
 
-  return initPromise;
+export function initializePersistenceStore(forceRefresh = false) {
+  return enqueueStore(() => refreshStore(forceRefresh));
 }
 
 function readLocalStore(): LocalOffersStore {
   if (storageMode === 'firestore' && committedStore) {
-    const source = inStoreLock && pendingStore ? pendingStore : committedStore;
-    return safeDeepClone(source) as LocalOffersStore;
+    return safeDeepClone(mutationContext.getStore() && pendingStore ? pendingStore : committedStore);
   }
-  return readLocalFallbackFile();
+  if (allowLocalStore()) return readLocalFallbackFile();
+  throw new FirestorePersistenceError('Database is temporarily unavailable. Please try again.');
 }
 
 function writeLocalStore(store: LocalOffersStore) {
-  if (storageMode === 'firestore') {
-    pendingStore = safeDeepClone(store) as LocalOffersStore;
+  if (storageMode === 'firestore' && mutationContext.getStore()) {
+    pendingStore = safeDeepClone(store);
     return;
   }
+  if (!allowLocalStore()) throw new FirestorePersistenceError('Database is temporarily unavailable. Please try again.');
   fs.mkdirSync(path.dirname(STORE_FILE), { recursive: true });
   const tmpFile = `${STORE_FILE}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf-8');
@@ -2084,190 +2049,34 @@ export async function validateOfferSelection(params: {
   };
 }
 
-export async function redeemOfferServerSide(params: {
-  offerId: string;
-  bookingReference: string;
-  customerIdentifier: string;
-  customerEmail?: string;
-  packageId: string;
-  travelDate: string;
-  adults: number;
-  children: number;
-  childrenAges?: number[];
-  privateVehicle?: boolean;
-  addOnIds?: string[];
-  couponCode?: string;
-  idempotencyKey?: string;
-  visitorKey?: string;
-}): Promise<{ redemption: OfferRedemptionRecord; validation: OfferValidationResponse }> {
-  const bookingRef = params.bookingReference.trim();
-  const customerId = params.customerIdentifier.trim().toLowerCase();
-  if (bookingRef.length < 4) {
-    throw new Error('Valid booking reference is required.');
+function applyBookingOffer(
+  store: LocalOffersStore,
+  offerId: string,
+  booking: BookingRecord,
+  baselineAmountAed: number,
+  visitorExpiries: Record<string, string>
+) {
+  const index = store.offers.findIndex((item) => item.id === offerId);
+  if (index < 0) throw new Error('Offer not found.');
+  const offer = syncDynamicOfferFields(store.offers[index]);
+  if (!isOfferCurrentlyLiveInDubai(offer, Date.now(), visitorExpiries)) {
+    throw new Error('Offer has expired, is paused, or reached its usage limit.');
   }
-  if (customerId.length < 3) {
-    throw new Error('Customer phone or email identifier is required for redemption limits.');
-  }
-
-  const cleanCoupon = (params.couponCode || '').trim().toUpperCase();
-  const validation = await validateOfferSelection({
-    packageId: params.packageId,
-    travelDate: params.travelDate,
-    adults: params.adults,
-    children: params.children,
-    childrenAges: params.childrenAges,
-    privateVehicle: params.privateVehicle,
-    addOnIds: params.addOnIds,
-    couponCode: cleanCoupon,
-    offerId: params.offerId,
-    visitorKey: params.visitorKey,
+  const customerIdentifier = normalizeCustomerPhoneKey(booking.customerPhone) || booking.customerEmail.toLowerCase();
+  const used = store.redemptions.filter((r) => r.offerId === offer.id && r.status === 'applied' &&
+    (normalizeCustomerPhoneKey(r.customerIdentifier) || r.customerIdentifier.toLowerCase()) === customerIdentifier).length;
+  if (used >= (offer.perCustomerLimit ?? 1)) throw new Error('Per-customer redemption limit reached for this offer.');
+  const redeemedAt = new Date().toISOString();
+  store.redemptions.unshift({
+    id: crypto.randomUUID(), offerId: offer.id, offerTitle: offer.title,
+    couponCode: booking.couponCode, bookingReference: booking.bookingReference,
+    customerIdentifier, customerEmail: booking.customerEmail || null,
+    packageId: booking.packageId, travelDate: booking.travelDate, adults: booking.adults,
+    children: booking.smallChildren, originalAmountAed: baselineAmountAed,
+    discountAmountAed: booking.promoDiscountAed, finalAmountAed: booking.finalAmountAed,
+    status: 'applied', redeemedAt,
   });
-
-  if (!validation.eligible || !validation.appliedOffer) {
-    throw new Error(validation.reason || 'Selected offer or coupon is no longer eligible.');
-  }
-
-  // Handle Scratch & Win coupon atomic redemption exclusively via Cloud Firestore transaction
-  if (validation.appliedOffer.id.startsWith('scratch:')) {
-    const db = requireScratchFirestoreDb();
-    const scratchMatch = await resolveScratchCouponMatch(cleanCoupon, params.visitorKey);
-    if (scratchMatch.errorReason || !scratchMatch.reward) {
-      throw new ScratchServiceError(
-        scratchMatch.errorReason || 'Scratch coupon is no longer valid.',
-        409,
-        'scratch_coupon_invalid'
-      );
-    }
-
-    const scratchRecord = await redeemScratchCouponInFirestore(db, {
-      idempotencyKey: params.idempotencyKey,
-      rewardId: scratchMatch.reward.id,
-      claimId: scratchMatch.claim?.id || null,
-      couponCode: cleanCoupon || scratchMatch.reward.couponCode,
-      bookingReference: bookingRef,
-      customerIdentifier: customerId,
-      customerEmail: params.customerEmail?.trim().toLowerCase() || null,
-      packageId: params.packageId,
-      travelDate: params.travelDate,
-      adults: Math.max(1, Math.floor(params.adults)),
-      children: Math.max(0, Math.floor(params.children || 0)),
-      originalAmountAed: validation.baselineTotalAed,
-      discountAmountAed: validation.savingsAed,
-      finalAmountAed: validation.finalTotalAed,
-    });
-    broadcastOffersUpdated();
-
-    return {
-      validation,
-      redemption: {
-        id: scratchRecord.id,
-        offerId: validation.appliedOffer!.id,
-        offerTitle: scratchRecord.rewardTitle,
-        couponCode: scratchRecord.couponCode,
-        bookingReference: bookingRef,
-        customerIdentifier: customerId,
-        customerEmail: scratchRecord.customerEmail,
-        packageId: params.packageId,
-        travelDate: params.travelDate,
-        adults: scratchRecord.adults,
-        children: scratchRecord.children,
-        originalAmountAed: validation.baselineTotalAed,
-        discountAmountAed: validation.savingsAed,
-        finalAmountAed: validation.finalTotalAed,
-        status: 'applied',
-        redeemedAt: scratchRecord.redeemedAt,
-      },
-    };
-  }
-
-  if (validation.appliedOffer.id !== params.offerId && params.offerId) {
-    throw new Error(validation.reason || 'Selected offer is no longer eligible.');
-  }
-
-  const targetOfferId = validation.appliedOffer.id;
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    const idempotencyKey = params.idempotencyKey || `${targetOfferId}:${bookingRef}`;
-
-    // Idempotent replay check
-    const existingByIdem = store.redemptions.find((r) => r.bookingReference === bookingRef && r.offerId === targetOfferId);
-    if (existingByIdem) {
-      if (params.idempotencyKey && existingByIdem.id === params.idempotencyKey) {
-        return { redemption: existingByIdem, validation };
-      }
-      throw new Error(`Duplicate redemption rejected for booking reference ${bookingRef}.`);
-    }
-
-    const offerIdx = store.offers.findIndex((o) => o.id === targetOfferId);
-    if (offerIdx === -1) throw new Error('Offer not found.');
-    const offer = syncDynamicOfferFields(store.offers[offerIdx]);
-
-    const localVisitorExpiries: Record<string, string> = {};
-    if (offer.countdownMode === 'evergreen_visitor') {
-      const cleanKey = sanitizeVisitorKey(params.visitorKey);
-      const timerRow = cleanKey
-        ? store.visitorTimers.find(
-            (t) =>
-              t.visitorKey === cleanKey &&
-              t.offerId === offer.id &&
-              t.timerVersion === (offer.timerVersion ?? 1)
-          )
-        : undefined;
-      if (timerRow) {
-        localVisitorExpiries[offer.id] = timerRow.expiresAt;
-      } else {
-        throw new Error('Visitor session timer not initialized or expired.');
-      }
-    }
-
-    if (!isOfferCurrentlyLiveInDubai(offer, Date.now(), localVisitorExpiries)) {
-      throw new Error('Offer has expired, is paused, or reached its usage limit.');
-    }
-
-    const customerRedemptions = store.redemptions.filter(
-      (r) =>
-        r.offerId === targetOfferId &&
-        r.customerIdentifier === customerId &&
-        r.status === 'applied'
-    ).length;
-
-    if (customerRedemptions >= (offer.perCustomerLimit ?? 1)) {
-      throw new Error(
-        `Per-customer redemption limit (${offer.perCustomerLimit ?? 1}) reached for this offer.`
-      );
-    }
-
-    const record: OfferRedemptionRecord = {
-      id: idempotencyKey || crypto.randomUUID(),
-      offerId: offer.id,
-      offerTitle: offer.title,
-      couponCode: params.couponCode?.trim().toUpperCase() || offer.couponCode || null,
-      bookingReference: bookingRef,
-      customerIdentifier: customerId,
-      customerEmail: params.customerEmail?.trim().toLowerCase() || null,
-      packageId: params.packageId,
-      travelDate: params.travelDate,
-      adults: Math.max(1, Math.floor(params.adults)),
-      children: Math.max(0, Math.floor(params.children || 0)),
-      originalAmountAed: validation.baselineTotalAed,
-      discountAmountAed: validation.savingsAed,
-      finalAmountAed: validation.finalTotalAed,
-      status: 'applied',
-      redeemedAt: new Date().toISOString(),
-    };
-
-    const nextUses = (offer.currentUses ?? 0) + 1;
-    store.offers[offerIdx] = syncDynamicOfferFields({
-      ...offer,
-      currentUses: nextUses,
-      updatedAt: new Date().toISOString(),
-    });
-    store.redemptions.unshift(record);
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-
-    return { redemption: record, validation };
-  });
+  store.offers[index] = syncDynamicOfferFields({ ...offer, currentUses: (offer.currentUses ?? 0) + 1, updatedAt: redeemedAt });
 }
 
 export async function recordOfferAnalyticsEvent(params: {
@@ -2569,7 +2378,7 @@ export function sanitizeServerErrorMessage(err: unknown, fallback: string): stri
 export function getAdminAuthStatus() {
   const tokenVerifyReady = isFirebaseTokenVerificationConfigured();
   return {
-    available: tokenVerifyReady || Boolean(process.env.ADMIN_PASSCODE?.trim()),
+    available: (tokenVerifyReady && hasFirebaseServerCredentials()) || Boolean(allowLocalStore() && process.env.ADMIN_PASSCODE?.trim()),
     mode: tokenVerifyReady ? ('firebase' as const) : ('local' as const),
     firebaseConfigured: tokenVerifyReady,
     firestoreServerSyncConfigured: hasFirebaseServerCredentials(),
@@ -2582,7 +2391,7 @@ export async function setupLocalAdminPasscode(_passcode: string): Promise<{ toke
 }
 
 export function verifyLocalAdminLogin(passcode: string): { token: string } {
-  const envPass = process.env.ADMIN_PASSCODE?.trim();
+  const envPass = allowLocalStore() ? process.env.ADMIN_PASSCODE?.trim() : undefined;
   const attempt = passcode.trim();
   if (!attempt || !envPass) {
     throw new Error('Invalid email address or password.');
@@ -2626,7 +2435,7 @@ export async function authenticateAdminRequest(
   }
 
   // 2. Optional local HMAC token when ADMIN_PASSCODE env var is configured
-  if (process.env.ADMIN_PASSCODE?.trim()) {
+  if (allowLocalStore() && process.env.ADMIN_PASSCODE?.trim()) {
     const local = verifyLocalAdminToken(token);
     if (!local) return null;
     return {
@@ -2647,7 +2456,17 @@ export function registerOfferApiRoutes(app: import('express').Express) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     }
-    next();
+    // Auth status and SSE do not consume the cached data store.
+    if (req.path === '/admin/auth/status' || req.path === '/offers/stream' || (req.path === '/scratch/state' || req.path === '/scratch/reveal' || req.path === '/scratch/redeem')) {
+      return next();
+    }
+    // Wait for durable persistence before accepting requests; never successfully write to /tmp.
+    void initializePersistenceStore().then(() => next()).catch((err) => {
+      res.status(resolveErrorHttpStatus(err, 503)).json({
+        error: 'Database temporarily unavailable. Please try again.',
+        code: 'database_unavailable',
+      });
+    });
   });
 
   // Public Endpoints
@@ -2719,30 +2538,8 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.post('/api/offers/redeem', async (req, res) => {
-    try {
-      const body = req.body || {};
-      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
-      const result = await redeemOfferServerSide({
-        offerId: String(body.offerId || ''),
-        bookingReference: String(body.bookingReference || ''),
-        customerIdentifier: String(body.customerIdentifier || ''),
-        customerEmail: body.customerEmail ? String(body.customerEmail) : undefined,
-        packageId: String(body.packageId || ''),
-        travelDate: String(body.travelDate || getDubaiDateIso()),
-        adults: Number(body.adults) || 1,
-        children: Number(body.children) || 0,
-        childrenAges: Array.isArray(body.childrenAges) ? body.childrenAges : [],
-        privateVehicle: Boolean(body.privateVehicle),
-        addOnIds: Array.isArray(body.addOnIds) ? body.addOnIds : [],
-        couponCode: body.couponCode ? String(body.couponCode) : undefined,
-        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : undefined,
-        visitorKey,
-      });
-      res.status(201).json(result);
-    } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 409)).json({ error: sanitizeServerErrorMessage(err, 'Unable to complete the request.') });
-    }
+  app.post('/api/offers/redeem', (_req, res) => {
+    res.status(409).json({ error: 'Redeem your coupon by submitting a booking.', code: 'booking_required' });
   });
 
   app.post('/api/offers/events', async (req, res) => {
@@ -2913,7 +2710,7 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
 
     // Fallback check only if local passcode mode is explicitly enabled
-    if (process.env.ADMIN_PASSCODE?.trim()) {
+    if (allowLocalStore() && process.env.ADMIN_PASSCODE?.trim()) {
       const local = verifyLocalAdminToken(token);
       if (local) {
         clearAdminAuthRateLimit(clientIp, emailHint);
@@ -3200,31 +2997,8 @@ export function registerOfferApiRoutes(app: import('express').Express) {
     }
   });
 
-  app.post('/api/scratch/redeem', async (req, res) => {
-    try {
-      const body = safeGetBody(req);
-      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
-      const result = await redeemOfferServerSide({
-        offerId: String(body.offerId || ''),
-        bookingReference: String(body.bookingReference || ''),
-        customerIdentifier: String(body.customerIdentifier || ''),
-        customerEmail: body.customerEmail ? String(body.customerEmail) : undefined,
-        packageId: String(body.packageId || ''),
-        travelDate: String(body.travelDate || getDubaiDateIso()),
-        adults: Number(body.adults) || 1,
-        children: Number(body.children) || 0,
-        childrenAges: Array.isArray(body.childrenAges) ? body.childrenAges : [],
-        privateVehicle: Boolean(body.privateVehicle),
-        addOnIds: Array.isArray(body.addOnIds) ? body.addOnIds : [],
-        couponCode: body.couponCode ? String(body.couponCode) : undefined,
-        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : undefined,
-        visitorKey,
-      });
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.status(201).json(result);
-    } catch (err) {
-      sendScratchJsonError(res, req, '/api/scratch/redeem', err, 409);
-    }
+  app.post('/api/scratch/redeem', (_req, res) => {
+    res.status(409).json({ error: 'Redeem your coupon by submitting a booking.', code: 'booking_required' });
   });
 
   app.get('/api/admin/scratch', requireCoreAdminRead, async (req, res) => {
@@ -4161,7 +3935,7 @@ function generateInquiryReference(seedId?: string, createdAt?: string): string {
 
 function generateBookingReference(): string {
   const datePart = getDubaiDateIso().replace(/-/g, '').slice(2);
-  const randPart = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const randPart = crypto.randomBytes(6).toString('hex').toUpperCase();
   return `DXB-${datePart}-${randPart}`;
 }
 
@@ -4187,153 +3961,127 @@ export async function createServerBooking(params: {
   bookingChannel?: 'direct_request' | 'whatsapp_inquiry';
   clientRequestId?: string;
 }) {
-  const effectivePackages = await getEffectivePackages();
-  const pkg = effectivePackages.find(
-    (p) => p.id === params.packageId || p.slug === params.packageId
-  );
-  if (!pkg) {
-    throw new Error('Please choose a valid Dubai desert safari package.');
-  }
-
-  const customerName = String(params.customerName || '').trim().slice(0, 120);
-  const customerPhone = String(params.customerPhone || '').trim().slice(0, 60);
-  const customerEmail = String(params.customerEmail || '').trim().slice(0, 160);
-  const pickupLocation = String(params.pickupLocation || '').trim().slice(0, 220);
-
-  if (customerName.length < 2) {
-    throw new Error('Guest full name is required (minimum 2 characters).');
-  }
-  if (customerPhone.length < 6) {
-    throw new Error('A valid WhatsApp or mobile phone number is required.');
-  }
-  if (pickupLocation.length < 2) {
-    throw new Error('Please provide your Dubai pickup hotel, residence, or landmark.');
-  }
-
-  const bookingChannel: 'direct_request' | 'whatsapp_inquiry' =
-    params.bookingChannel === 'whatsapp_inquiry' || params.whatsappDispatched === true
-      ? 'whatsapp_inquiry'
-      : 'direct_request';
-  const whatsappDispatched = bookingChannel === 'whatsapp_inquiry';
-  const clientRequestId = String(params.clientRequestId || '')
-    .trim()
-    .slice(0, 100);
-
-  const travelDate =
-    params.travelDate && /^\d{4}-\d{2}-\d{2}$/.test(params.travelDate)
-      ? params.travelDate
-      : getDubaiDateIso();
-  // Legacy olderChildren (>5 yrs) are merged into regular paying guests (adults)
-  const legacyOlder = Math.min(20, Math.max(0, Math.floor(Number(params.olderChildren) || 0)));
-  const adults = Math.min(
-    40,
-    Math.max(1, Math.floor(Number(params.adults) || 1)) + legacyOlder
-  );
-  const smallChildren = Math.min(20, Math.max(0, Math.floor(Number(params.smallChildren) || 0)));
-  const olderChildren = 0;
-  const children = smallChildren;
-  const childrenAges = Array.from({ length: smallChildren }, () => 3);
-
-  const privateVehicle = Boolean(params.privateVehicle);
-  const requestedAddOns = Array.isArray(params.addOnIds) ? params.addOnIds.map(String) : [];
-  const validAddOnMap = new Map([...pkg.addOns, ...SHARED_ADD_ONS].map((a) => [a.id, a]));
-  const normalizedAddOnIds = Array.from(new Set(requestedAddOns)).filter((id) => validAddOnMap.has(id));
-  const selectedAddOns: BookingAddOnItem[] = normalizedAddOnIds.map((id) => {
-    const item = validAddOnMap.get(id)!;
-    return { id: item.id, name: item.name, priceAed: item.priceAed };
-  });
-
-  const cleanCoupon = String(params.couponCode || '').trim().toUpperCase();
-  const visitorTimers = params.visitorKey
-    ? await getOrCreateVisitorOfferTimers(params.visitorKey)
-    : {};
+  const visitorTimers = params.visitorKey ? await getOrCreateVisitorOfferTimers(params.visitorKey) : {};
   const visitorExpiries = timersToExpiryMap(visitorTimers);
-
-  if (clientRequestId) {
-    const existingLocal = readLocalStore().bookings.find(
-      (b) => b.clientRequestId && b.clientRequestId === clientRequestId
+  let scratchToRedeem: Parameters<typeof redeemScratchCouponInFirestore>[1] | null = null;
+  return withStoreLock(async () => {
+    const effectivePackages = await getEffectivePackages();
+    const pkg = effectivePackages.find(
+      (p) => p.id === params.packageId || p.slug === params.packageId
     );
-    if (existingLocal) {
-      const existingPricing = calculateBookingPrice({
-        pkg,
-        adults,
-        children,
-        childrenAges,
-        privateVehicle,
-        addOnIds: normalizedAddOnIds,
-        offers: [],
-        referenceDateIso: travelDate,
-      });
-      return {
-        booking: existingLocal,
-        pricing: existingPricing,
-        deduplicated: true,
-      };
+    if (!pkg || pkg.isPublished === false) {
+      throw new Error('Please choose a valid Dubai desert safari package.');
     }
-  }
 
-  const allOffers = await fetchAllOffersFromDataSource();
-  const liveOffers = allOffers.filter((o) =>
-    isOfferCurrentlyLiveInDubai(o, Date.now(), visitorExpiries)
-  );
+    const customerName = String(params.customerName || '').trim().slice(0, 120);
+    const customerPhone = String(params.customerPhone || '').trim().slice(0, 60);
+    const customerEmail = String(params.customerEmail || '').trim().slice(0, 160);
+    const pickupLocation = String(params.pickupLocation || '').trim().slice(0, 220);
 
-  const scratchMatch = cleanCoupon
-    ? await resolveScratchCouponMatch(cleanCoupon, params.visitorKey)
-    : { offer: null, claim: null, reward: null, errorReason: null };
+    if (customerName.length < 2) {
+      throw new Error('Guest full name is required (minimum 2 characters).');
+    }
+    if (!/^[+\d\s().-]+$/.test(customerPhone) || customerPhone.replace(/\D/g, '').length < 7 || customerPhone.replace(/\D/g, '').length > 16) {
+      throw new Error('A valid WhatsApp or mobile phone number is required.');
+    }
+    if (customerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(customerEmail)) throw new Error('Please provide a valid email address.');
+    if (pickupLocation.length < 2) {
+      throw new Error('Please provide your Dubai pickup hotel, residence, or landmark.');
+    }
 
-  if (cleanCoupon && scratchMatch.errorReason) {
-    throw new Error(scratchMatch.errorReason);
-  }
+    const bookingChannel: 'direct_request' | 'whatsapp_inquiry' =
+      params.bookingChannel === 'whatsapp_inquiry' || params.whatsappDispatched === true
+        ? 'whatsapp_inquiry'
+        : 'direct_request';
+    const whatsappDispatched = false;
+    const clientRequestId = String(params.clientRequestId || '')
+      .trim()
+      .slice(0, 100);
 
-  const effectiveOffers = scratchMatch.offer ? [scratchMatch.offer, ...liveOffers] : liveOffers;
+    const travelDate = String(params.travelDate || '');
+    const travelDateMs = Date.parse(travelDate + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(travelDate) || !Number.isFinite(travelDateMs) ||
+        new Date(travelDateMs).toISOString().slice(0, 10) !== travelDate || travelDate < getDubaiDateIso()) {
+      throw new Error('Please select a valid future travel date.');
+    }
+    // Legacy olderChildren (>5 yrs) are merged into regular paying guests (adults)
+    const legacyOlder = Math.min(20, Math.max(0, Math.floor(Number(params.olderChildren) || 0)));
+    const adults = Math.min(
+      40,
+      Math.max(1, Math.floor(Number(params.adults) || 1)) + legacyOlder
+    );
+    const smallChildren = Math.min(20, Math.max(0, Math.floor(Number(params.smallChildren) || 0)));
+    const olderChildren = 0;
+    const children = smallChildren;
+    const childrenAges = Array.from({ length: smallChildren }, () => 3);
 
-  const pricing = calculateBookingPrice({
-    pkg,
-    adults,
-    children,
-    childrenAges,
-    privateVehicle,
-    addOnIds: normalizedAddOnIds,
-    offers: effectiveOffers,
-    selectedOfferId: scratchMatch.offer?.id || params.offerId || null,
-    couponCode: cleanCoupon,
-    referenceDateIso: travelDate,
-    visitorExpiries,
-  });
+    const privateVehicle = Boolean(params.privateVehicle);
+    const requestedAddOns = Array.isArray(params.addOnIds) ? params.addOnIds.map(String) : [];
+    const validAddOnMap = new Map(pkg.addOns.filter((a) => !(a.id === 'private-transfer' && ((privateVehicle && pkg.privateVehiclePrice) || pkg.pricingModel === 'per_vehicle'))).map((a) => [a.id, a]));
+    const normalizedAddOnIds = Array.from(new Set(requestedAddOns)).filter((id) => validAddOnMap.has(id));
+    const selectedAddOns: BookingAddOnItem[] = normalizedAddOnIds.map((id) => {
+      const item = validAddOnMap.get(id)!;
+      return { id: item.id, name: item.name, priceAed: item.priceAed };
+    });
 
-  if (pricing.guestLimitError) {
-    throw new Error(pricing.guestLimitError);
-  }
+    const cleanCoupon = String(params.couponCode || '').trim().toUpperCase();
+    if (clientRequestId) {
+      const existingLocal = readLocalStore().bookings.find(
+        (b) => b.clientRequestId && b.clientRequestId === clientRequestId
+      );
+      if (existingLocal) {
+        // A guessed or reused client id must never disclose another visitor's booking.
+        if (existingLocal.visitorKey !== params.visitorKey ||
+            existingLocal.customerPhone !== customerPhone || existingLocal.customerEmail !== customerEmail ||
+            existingLocal.packageId !== pkg.id || existingLocal.travelDate !== travelDate) {
+          throw new Error('Booking request ID is already in use. Please start a new request.');
+        }
+        return { booking: existingLocal, deduplicated: true };
+      }
+    }
 
-  if (cleanCoupon && pricing.couponStatus === 'invalid') {
-    throw new Error(`Coupon "${cleanCoupon}" is expired, inactive, or not valid for this booking.`);
-  }
+    const allOffers = await fetchAllOffersFromDataSource();
+    const liveOffers = allOffers.filter((o) =>
+      isOfferCurrentlyLiveInDubai(o, Date.now(), visitorExpiries)
+    );
 
-  const bookingReference = generateBookingReference();
-  const shouldRedeemOffer = Boolean(pricing.appliedOfferId && pricing.promotionalSavingsAed > 0);
+    const scratchMatch = cleanCoupon
+      ? await resolveScratchCouponMatch(cleanCoupon, params.visitorKey)
+      : { offer: null, claim: null, reward: null, errorReason: null };
 
-  if (shouldRedeemOffer) {
-    await redeemOfferServerSide({
-      offerId: pricing.appliedOfferId!,
-      bookingReference,
-      customerIdentifier: customerPhone || customerEmail,
-      customerEmail: customerEmail || undefined,
-      packageId: pkg.id,
-      travelDate,
+    if (cleanCoupon && scratchMatch.errorReason) {
+      throw new Error(scratchMatch.errorReason);
+    }
+
+    const effectiveOffers = scratchMatch.offer ? [scratchMatch.offer, ...liveOffers] : liveOffers;
+
+    const pricing = calculateBookingPrice({
+      pkg,
       adults,
       children,
       childrenAges,
       privateVehicle,
       addOnIds: normalizedAddOnIds,
-      couponCode: pricing.appliedCouponCode || cleanCoupon || undefined,
-      visitorKey: params.visitorKey,
+      offers: effectiveOffers,
+      selectedOfferId: scratchMatch.offer?.id || params.offerId || null,
+      couponCode: cleanCoupon,
+      referenceDateIso: travelDate,
+      visitorExpiries,
     });
-  }
 
-  const nowIso = new Date().toISOString();
-  const originalGrossAed = pricing.originalTotalAed + pricing.addOnsTotalAed;
+    if (pricing.guestLimitError) {
+      throw new Error(pricing.guestLimitError);
+    }
 
-  const booking = await withStoreLock(async () => {
+    if (cleanCoupon && pricing.couponStatus === 'invalid') {
+      throw new Error(`Coupon "${cleanCoupon}" is expired, inactive, or not valid for this booking.`);
+    }
+
+    const bookingReference = generateBookingReference();
+    const shouldRedeemOffer = Boolean(pricing.appliedOfferId && pricing.promotionalSavingsAed > 0);
+
+    const nowIso = new Date().toISOString();
+    const originalGrossAed = pricing.originalTotalAed + pricing.addOnsTotalAed;
     const store = readLocalStore();
     const record: BookingRecord = {
       id: crypto.randomUUID(),
@@ -4355,13 +4103,16 @@ export async function createServerBooking(params: {
       customerPhone,
       customerEmail,
       originalAmountAed: originalGrossAed,
+      addOnsTotalAed: pricing.addOnsTotalAed,
+      unitAdultSaleAed: pricing.unitAdultSaleAed,
+      isFixedPackage: pricing.isFixedPackage,
       packageDiscountAed: pricing.packageDiscountAed,
       promoDiscountAed: pricing.promotionalSavingsAed,
       finalAmountAed: pricing.finalTotalAed,
       appliedOfferId: pricing.appliedOfferId,
       appliedOfferTitle: pricing.appliedOfferTitle,
       couponCode: pricing.appliedCouponCode || (cleanCoupon || null),
-      scratchClaimId: scratchMatch.claim?.id || null,
+      scratchClaimId: pricing.appliedOfferId?.startsWith('scratch:') ? scratchMatch.claim?.id || null : null,
       bookingStatus: 'pending',
       paymentStatus: 'unpaid',
       paymentMethod: 'pay_on_pickup',
@@ -4373,6 +4124,24 @@ export async function createServerBooking(params: {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+    if (shouldRedeemOffer && pricing.appliedOfferId) {
+      if (pricing.appliedOfferId.startsWith('scratch:')) {
+        if (!scratchMatch.claim || !scratchMatch.reward || !params.visitorKey) {
+          throw new Error('A valid scratch reward claim is required.');
+        }
+        scratchToRedeem = {
+          rewardId: scratchMatch.reward.id, claimId: scratchMatch.claim.id,
+          visitorKey: params.visitorKey, expectedRewardDiscountAed: scratchMatch.reward.discountAed,
+          couponCode: scratchMatch.claim.uniqueCode, bookingReference,
+          customerIdentifier: normalizeCustomerPhoneKey(customerPhone) || customerEmail.toLowerCase(),
+          customerEmail: customerEmail || null, packageId: pkg.id, travelDate,
+          adults, children, originalAmountAed: pricing.baselineTotalAed + pricing.addOnsTotalAed,
+          discountAmountAed: pricing.promotionalSavingsAed, finalAmountAed: pricing.finalTotalAed,
+        };
+      } else {
+        applyBookingOffer(store, pricing.appliedOfferId, record, pricing.baselineTotalAed + pricing.addOnsTotalAed, visitorExpiries);
+      }
+    }
     store.bookings.unshift(record);
     store.paymentRecords.unshift({
       id: `pay_${record.id}`,
@@ -4397,10 +4166,12 @@ export async function createServerBooking(params: {
     });
     writeLocalStore(store);
     broadcastOffersUpdated();
-    return record;
+    return { booking: record, pricing };
+  }, async (tx, result) => {
+    if (scratchToRedeem && !('deduplicated' in result)) {
+      await redeemScratchCouponInFirestore(requireScratchFirestoreDb(), scratchToRedeem, tx);
+    }
   });
-
-  return { booking, pricing };
 }
 
 function normalizeCustomerPhoneKey(rawPhone: string): string {
@@ -5736,5 +5507,6 @@ export async function getAdminRevenueReport(): Promise<RevenueReportSummary> {
       .slice(-14),
   };
 }
+
 
 

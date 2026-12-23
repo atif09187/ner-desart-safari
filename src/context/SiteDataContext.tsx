@@ -258,7 +258,7 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
       }
       if (galleryResp && galleryResp.ok) {
         const { data: gData } = await readJsonSafe<{ gallery?: ManagedGalleryAsset[] }>(galleryResp);
-        if (gData && Array.isArray(gData.gallery) && gData.gallery.length > 0) {
+        if (gData && Array.isArray(gData.gallery)) {
           setAllGallery(gData.gallery);
         }
       }
@@ -330,9 +330,9 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     refreshSiteData();
   }, [refreshSiteData]);
 
-  // Real-time synchronization: Firebase Firestore listeners + SSE fallback
+  // Real-time Firestore updates, with bounded visible-tab polling for API-only data.
   useEffect(() => {
-    let cleanup: (() => void) | undefined;
+    let refreshDebounce: ReturnType<typeof setTimeout> | undefined;
     let disposed = false;
     const fbUnsubs: Array<() => void> = [];
 
@@ -345,6 +345,13 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
           if (!state.connected) {
             return;
           }
+          setRealtimeConnected(true);
+          fbUnsubs.push(fb.subscribePublicOfferChanges(() => {
+            if (refreshDebounce) clearTimeout(refreshDebounce);
+            refreshDebounce = setTimeout(() => {
+              void Promise.all([refreshPublicOffers(), refreshScratchState()]);
+            }, 500);
+          }));
           fbUnsubs.push(
             fb.subscribePublicSiteSettings((settingsPatch) => {
               setSiteSettings((prev) => ({ ...prev, ...settingsPatch }));
@@ -352,15 +359,11 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
           );
           fbUnsubs.push(
             fb.subscribePublicGallery((items) => {
-              if (items.length > 0) setAllGallery(items);
+              setAllGallery(items);
             })
           );
           fbUnsubs.push(
-            fb.subscribePublicPackages((overrides) => {
-              if (overrides.length > 0) {
-                setAllPackages(applyPackageOverrides(DEFAULT_MANAGED_PACKAGES, overrides));
-              }
-            })
+            fb.subscribePublicPackages(() => { void refreshSiteState(); })
           );
         });
       }).catch(() => {
@@ -368,27 +371,11 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (typeof window !== 'undefined' && 'EventSource' in window) {
-      const es = new EventSource('/api/offers/stream');
-      es.addEventListener('connected', () => {
-        setRealtimeConnected(true);
-      });
-      es.addEventListener('offers_updated', () => {
-        void Promise.all([
-          refreshSiteState(),
-          refreshPublicOffers(),
-          refreshScratchState(),
-          refreshPublicReviews(),
-        ]);
-      });
-      es.onerror = () => {
-        setRealtimeConnected(false);
-      };
-      cleanup = () => {
-        setRealtimeConnected(false);
-        es.close();
-      };
-    }
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void Promise.all([refreshSiteState(), refreshPublicOffers(), refreshScratchState(), refreshPublicReviews()]);
+      }
+    }, 60_000);
 
     // Precision expiry prune every 1s
     const expiryPruneTimer = window.setInterval(() => {
@@ -413,7 +400,9 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     return () => {
       disposed = true;
       window.clearInterval(expiryPruneTimer);
-      cleanup?.();
+      window.clearInterval(pollTimer);
+      if (refreshDebounce) clearTimeout(refreshDebounce);
+      setRealtimeConnected(false);
       for (const unsub of fbUnsubs) {
         unsub();
       }
@@ -569,3 +558,4 @@ export function useSiteData(): SiteDataContextValue {
   }
   return ctx;
 }
+

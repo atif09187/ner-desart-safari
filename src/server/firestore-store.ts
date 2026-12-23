@@ -1,4 +1,5 @@
-import type { Firestore } from 'firebase-admin/firestore';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type {
   AdminActivityLog,
   AdminNotificationRecord,
@@ -26,9 +27,9 @@ export interface SyncConversation extends SupportConversationRecord {
 export interface SyncStoreState {
   offers: DynamicOffer[];
   redemptions: OfferRedemptionRecord[];
-  analyticsEvents: unknown[];
+  analyticsEvents: Array<{ id: string } & Record<string, unknown>>;
   promotionSettings: PromotionSettings;
-  visitorTimers: unknown[];
+  visitorTimers: Array<{ visitorKey: string; offerId: string; timerVersion: number } & Record<string, unknown>>;
   testimonials: AdminTestimonial[];
   reviews: CustomerReview[];
   scratchSettings: ScratchSettings;
@@ -320,6 +321,14 @@ export function computeStoreFirestoreDiff(
     )
   );
 
+  const mapTimer = (t: SyncStoreState['visitorTimers'][number]) => ({
+    id: createHash('sha256').update(JSON.stringify([t.visitorKey, t.offerId, t.timerVersion])).digest('hex'),
+    data: t,
+  });
+  push(diffCollectionDocs('visitor_offer_timers', prev.visitorTimers.map(mapTimer), next.visitorTimers.map(mapTimer)));
+  const mapEvent = (e: SyncStoreState['analyticsEvents'][number]) => ({ id: sanitizeDocId(e.id), data: e });
+  push(diffCollectionDocs('offer_analytics', prev.analyticsEvents.map(mapEvent), next.analyticsEvents.map(mapEvent)));
+
   push(
     diffCollectionDocs(
       'scratch_rewards',
@@ -442,39 +451,42 @@ export function computeStoreFirestoreDiff(
   return ops;
 }
 
-export async function commitFirestoreOps(db: Firestore, ops: FirestoreSyncOp[]): Promise<void> {
-  if (ops.length === 0) return;
-
-  const writes: Array<() => void> = [];
-  let batch = db.batch();
-  let count = 0;
-
-  const commitBatchIfNeeded = async (force = false) => {
-    if (count === 0) return;
-    if (force || count >= 400) {
-      await batch.commit();
-      batch = db.batch();
-      count = 0;
-    }
-  };
-
-  for (const op of ops) {
-    for (const item of op.upserts) {
-      const ref = db.collection(op.path).doc(item.id);
-      batch.set(ref, item.data, { merge: false });
-      count += 1;
-      await commitBatchIfNeeded(false);
-    }
-    for (const delId of op.deletes) {
-      const ref = db.collection(op.path).doc(delId);
-      batch.delete(ref);
-      count += 1;
-      await commitBatchIfNeeded(false);
-    }
+// The server-only revision serializes store writes across separate Vercel instances.
+export async function readStoreRevision(db: Firestore): Promise<string | null> {
+  const snap = await db.collection('server_state').doc('store').get();
+  return typeof snap.data()?.revision === 'string' ? snap.data()!.revision : null;
+}
+export class FirestoreStoreConflictError extends FirestorePersistenceError {
+  constructor() {
+    super('Data changed during this request. Please retry.');
+    this.statusCode = 409;
   }
+}
 
-  await commitBatchIfNeeded(true);
-  void writes;
+export async function commitFirestoreOps(
+  db: Firestore,
+  ops: FirestoreSyncOp[],
+  expectedRevision: string | null,
+  additionalWrites?: (tx: Transaction) => Promise<void>
+): Promise<string | null> {
+  if (ops.length === 0 && !additionalWrites) return expectedRevision;
+  // One atomic transaction. Never let a large operation partially commit.
+  const count = ops.reduce((n, op) => n + op.upserts.length + op.deletes.length, 0);
+  if (count > 450) throw new FirestorePersistenceError('Too many changes for one operation. Please use smaller batches.');
+  const ref = db.collection('server_state').doc('store');
+  const revision = randomUUID();
+  await db.runTransaction(async (tx) => {
+    const current = (await tx.get(ref)).data()?.revision ?? null;
+    if (current !== expectedRevision) throw new FirestoreStoreConflictError();
+    // Scratch transaction reads must happen before ANY writes.
+    if (additionalWrites) await additionalWrites(tx);
+    for (const op of ops) {
+      for (const item of op.upserts) tx.set(db.collection(op.path).doc(item.id), removeUndefinedDeep(item.data), { merge: false });
+      for (const id of op.deletes) tx.delete(db.collection(op.path).doc(id));
+    }
+    tx.set(ref, { revision, updatedAt: new Date().toISOString() });
+  });
+  return revision;
 }
 
 export interface MissingFirestoreDefaults {
@@ -646,13 +658,24 @@ export async function ensureFirestoreDefaults(
   };
 }
 
+function normalizeFirestoreValue<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(normalizeFirestoreValue) as T;
+  if (value && typeof value === 'object') {
+    const item = value as { toDate?: () => Date };
+    if (typeof item.toDate === 'function') return item.toDate().toISOString() as T;
+    if (value instanceof Date) return value.toISOString() as T;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeFirestoreValue(v)])) as T;
+  }
+  return value;
+}
+
 export async function hydrateStoreFromFirestore(
   db: Firestore,
   defaults: SyncStoreState
 ): Promise<HydratedFirestoreResult> {
   const fetchCollection = async <T extends Record<string, unknown>>(name: string): Promise<T[]> => {
     const snap = await db.collection(name).get();
-    return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+    return snap.docs.map((d) => ({ ...normalizeFirestoreValue(d.data() as T), id: d.id }));
   };
 
   const [
@@ -676,6 +699,8 @@ export async function hydrateStoreFromFirestore(
     convRows,
     notificationRows,
     activityLogRows,
+    analyticsRows,
+    visitorTimerRows,
   ] = await Promise.all([
     db.collection('test').doc('connection').get(),
     db.collection('site_settings').doc('default').get(),
@@ -697,6 +722,8 @@ export async function hydrateStoreFromFirestore(
     fetchCollection('support_conversations'),
     fetchCollection('notifications'),
     fetchCollection('admin_activity_logs'),
+    fetchCollection('offer_analytics'),
+    fetchCollection('visitor_offer_timers'),
   ]);
 
   const verById = new Map<string, Record<string, unknown>>();
@@ -711,10 +738,9 @@ export async function hydrateStoreFromFirestore(
         .doc(String(c.id))
         .collection('messages')
         .orderBy('timestamp', 'asc')
-        .get()
-        .catch(() => null);
+        .get();
       const messages: SupportMessage[] = msgSnap
-        ? msgSnap.docs.map((d) => ({ ...(d.data() as SupportMessage), id: d.id }))
+        ? msgSnap.docs.map((d) => ({ ...normalizeFirestoreValue(d.data() as SupportMessage), id: d.id }))
         : [];
       return {
         ...(c as unknown as SupportConversationRecord),
@@ -725,15 +751,15 @@ export async function hydrateStoreFromFirestore(
   );
 
   const siteData = siteSettingsSnap.exists
-    ? ((siteSettingsSnap.data() as { data?: Partial<SiteSettings> })?.data || defaults.siteSettings)
+    ? ((normalizeFirestoreValue(siteSettingsSnap.data()) as { data?: Partial<SiteSettings> })?.data || defaults.siteSettings)
     : defaults.siteSettings;
 
   const promoData = promoSnap.exists
-    ? (promoSnap.data() as PromotionSettings)
+    ? normalizeFirestoreValue(promoSnap.data() as PromotionSettings)
     : defaults.promotionSettings;
 
   const scratchData = scratchSettingsSnap.exists
-    ? (scratchSettingsSnap.data() as ScratchSettings)
+    ? normalizeFirestoreValue(scratchSettingsSnap.data() as ScratchSettings)
     : defaults.scratchSettings;
 
   const missingDefaults: MissingFirestoreDefaults = {
@@ -741,22 +767,22 @@ export async function hydrateStoreFromFirestore(
     siteSettings: !siteSettingsSnap.exists,
     promotionSettings: !promoSnap.exists,
     scratchSettings: !scratchSettingsSnap.exists,
-    offers: offerRows.length === 0,
-    scratchRewards: scratchRewardRows.length === 0,
-    gallery: galleryRows.length === 0,
+    offers: !connectionProbeSnap.exists && offerRows.length === 0,
+    scratchRewards: !connectionProbeSnap.exists && scratchRewardRows.length === 0,
+    gallery: !connectionProbeSnap.exists && galleryRows.length === 0,
   };
 
   return {
     state: {
-      offers: offerRows.length > 0 ? (offerRows as unknown as DynamicOffer[]) : defaults.offers,
+      offers: missingDefaults.offers ? defaults.offers : (offerRows as unknown as DynamicOffer[]),
       redemptions: redemptionRows as unknown as OfferRedemptionRecord[],
-      analyticsEvents: [],
+      analyticsEvents: analyticsRows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))) as SyncStoreState['analyticsEvents'],
       promotionSettings: {
         promoSectionEnabled: promoData.promoSectionEnabled !== false,
         featuredOfferId: promoData.featuredOfferId ?? null,
         updatedAt: promoData.updatedAt,
       },
-      visitorTimers: [],
+      visitorTimers: visitorTimerRows.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt))) as SyncStoreState['visitorTimers'],
       testimonials: testimonialRows as unknown as AdminTestimonial[],
       reviews: reviewRows.map((r) => {
         const priv = verById.get(String(r.id));
@@ -775,9 +801,9 @@ export async function hydrateStoreFromFirestore(
         updatedAt: scratchData.updatedAt,
       },
       scratchRewards:
-        scratchRewardRows.length > 0
-          ? (scratchRewardRows as unknown as ScratchReward[])
-          : defaults.scratchRewards,
+        missingDefaults.scratchRewards
+          ? defaults.scratchRewards
+          : (scratchRewardRows as unknown as ScratchReward[]),
       scratchClaims: scratchClaimRows as unknown as ScratchClaim[],
       scratchRedemptions: scratchRedemptionRows as unknown as ScratchRedemptionRecord[],
       bookings: bookingRows as unknown as BookingRecord[],
@@ -787,12 +813,13 @@ export async function hydrateStoreFromFirestore(
       notifications: notificationRows as unknown as AdminNotificationRecord[],
       paymentRecords: paymentRows as unknown as PaymentRecord[],
       galleryItems:
-        galleryRows.length > 0
-          ? (galleryRows as Array<Record<string, unknown> & { id: string }>)
-          : defaults.galleryItems,
+        missingDefaults.gallery
+          ? defaults.galleryItems
+          : (galleryRows as Array<Record<string, unknown> & { id: string }>),
       activityLogs: activityLogRows as unknown as AdminActivityLog[],
       supportConversations,
     },
     missingDefaults,
   };
 }
+

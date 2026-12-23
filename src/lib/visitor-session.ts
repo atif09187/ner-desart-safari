@@ -10,19 +10,24 @@ function generateVisitorKey(): string {
   return `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
+let cachedVisitorKey: string | null = null;
 export function getOrCreateClientVisitorKey(): string {
   if (typeof window === 'undefined') return 'server_anonymous';
+  const valid = (key: string | null | undefined) => Boolean(key && /^[a-zA-Z0-9_-]{8,120}$/.test(key));
   try {
-    const existing = window.localStorage.getItem(VISITOR_ID_KEY)?.trim();
-    if (existing && existing.length >= 8) {
-      return existing;
+    const cookie = document.cookie.split(';').map(v => v.trim()).find(v => v.startsWith('ddst_vid='));
+    const cookieId = cookie ? decodeURIComponent(cookie.slice('ddst_vid='.length)) : null;
+    if (valid(cookieId)) {
+      cachedVisitorKey = cookieId;
+      try { window.localStorage.setItem(VISITOR_ID_KEY, cookieId!); } catch { /* optional storage */ }
+      return cookieId!;
     }
-    const created = generateVisitorKey();
-    window.localStorage.setItem(VISITOR_ID_KEY, created);
-    return created;
-  } catch {
-    return generateVisitorKey();
-  }
+    const stored = window.localStorage.getItem(VISITOR_ID_KEY)?.trim();
+    if (valid(stored)) { cachedVisitorKey = stored!; return stored!; }
+    cachedVisitorKey ??= generateVisitorKey();
+    window.localStorage.setItem(VISITOR_ID_KEY, cachedVisitorKey);
+  } catch { cachedVisitorKey ??= generateVisitorKey(); }
+  return cachedVisitorKey!;
 }
 
 export function loadStoredVisitorTimers(): Record<string, VisitorOfferTimerRecord> {
@@ -204,4 +209,5 @@ export function markScratchAutoPopupDismissed(): void {
     // Ignore
   }
 }
+
 

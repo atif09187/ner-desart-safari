@@ -1,5 +1,6 @@
 import {
   onAuthStateChanged,
+  onIdTokenChanged,
   signInWithEmailAndPassword,
   signOut,
   type User,
@@ -123,10 +124,8 @@ async function resolveAdminIdentityFromUser(
       isActive?: boolean;
     };
     if (data.isActive !== true) return null;
-    const role: FirebaseAdminIdentity['role'] =
-      data.role === 'offer_admin' || data.role === 'analyst' || data.role === 'super_admin'
-        ? data.role
-        : 'super_admin';
+    if (data.role !== 'offer_admin' && data.role !== 'analyst' && data.role !== 'super_admin') return null;
+    const role: FirebaseAdminIdentity['role'] = data.role;
 
     return {
       uid: user.uid,
@@ -167,7 +166,7 @@ export function subscribeFirebaseAuthChanges(
   if (!auth) {
     return () => {};
   }
-  return onAuthStateChanged(auth, (user) => {
+  return onIdTokenChanged(auth, (user) => {
     if (!user) {
       onIdentity(null);
       return;
@@ -231,6 +230,26 @@ export async function signOutFirebaseAdmin(): Promise<void> {
   if (auth) {
     await signOut(auth);
   }
+}
+
+export function subscribePublicOfferChanges(onChange: () => void): () => void {
+  const db = getFirebaseDb();
+  if (!db) return () => {};
+  let firstOffers = true;
+  let firstPromo = true;
+  let firstScratch = true;
+  const offs = [
+    onSnapshot(query(collection(db, 'offers'), where('isActive', '==', true), limit(100)), () => {
+      if (!firstOffers) onChange(); firstOffers = false;
+    }, () => {}),
+    onSnapshot(doc(db, 'promotion_settings', 'default'), () => {
+      if (!firstPromo) onChange(); firstPromo = false;
+    }, () => {}),
+    onSnapshot(doc(db, 'scratch_settings', 'default'), () => {
+      if (!firstScratch) onChange(); firstScratch = false;
+    }, () => {}),
+  ];
+  return () => offs.forEach(off => off());
 }
 
 export function subscribePublicSiteSettings(
@@ -459,3 +478,4 @@ export type {
   SupportConversationRecord,
   SupportInquiryRecord,
 };
+

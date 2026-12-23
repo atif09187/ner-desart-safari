@@ -270,6 +270,10 @@ export interface BookingRecord {
   customerPhone: string;
   customerEmail: string;
   originalAmountAed: number;
+  /** Persist server-calculated extras separately (historical records may omit this). */
+  addOnsTotalAed?: number;
+  unitAdultSaleAed?: number;
+  isFixedPackage?: boolean;
   packageDiscountAed: number;
   promoDiscountAed: number;
   finalAmountAed: number;
@@ -566,3 +570,4 @@ export function isValidSafeAssetOrHttpUrl(url?: string | null): boolean {
     return false;
   }
 }
+
