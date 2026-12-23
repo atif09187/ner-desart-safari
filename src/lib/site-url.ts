@@ -82,6 +82,8 @@ export function isSecureRequest(req: OriginRequestLike): boolean {
 }
 
 export function getRequestOrigin(req: OriginRequestLike): string {
+  const configured = typeof process !== 'undefined' ? normalizeOrigin(process.env.SITE_URL || process.env.VITE_SITE_URL) : '';
+  if (configured) return configured;
   const proto = isSecureRequest(req) ? 'https' : 'http';
 
   const forwardedHost = req.headers?.['x-forwarded-host'];
@@ -98,3 +100,4 @@ export function getRequestOrigin(req: OriginRequestLike): string {
 
   return getRuntimeSiteUrl();
 }
+

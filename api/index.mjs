@@ -2567,6 +2567,8 @@ function isSecureRequest(req) {
   return String(req.protocol || "").toLowerCase() === "https";
 }
 function getRequestOrigin(req) {
+  const configured = typeof process !== "undefined" ? normalizeOrigin(process.env.SITE_URL || process.env.VITE_SITE_URL) : "";
+  if (configured) return configured;
   const proto = isSecureRequest(req) ? "https" : "http";
   const forwardedHost = req.headers?.["x-forwarded-host"];
   const hostRaw = Array.isArray(forwardedHost) ? forwardedHost[0] : typeof forwardedHost === "string" ? forwardedHost.split(",")[0] : req.get?.("host") || req.headers?.host;
@@ -2577,8 +2579,315 @@ function getRequestOrigin(req) {
   return getRuntimeSiteUrl();
 }
 
+// src/server/firebase-admin.ts
+import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+import { getFirestore } from "firebase-admin/firestore";
+var AUTH_APP_NAME = "ddst-auth-verify";
+var FIRESTORE_APP_NAME = "ddst-firestore-admin";
+var diagnostics = {
+  projectIdConfigured: false,
+  databaseId: "(default)",
+  credentialSource: "none",
+  credentialsPresent: false,
+  firestoreReady: false,
+  authReady: false,
+  lastErrorCode: null,
+  lastErrorMessage: null
+};
+function recordAdminError(code, message) {
+  diagnostics.lastErrorCode = code;
+  diagnostics.lastErrorMessage = message;
+  console.error(
+    `[FirebaseAdmin] errorCode=${code} message=${message} source=${diagnostics.credentialSource} db=${diagnostics.databaseId}`
+  );
+}
+function getFirebaseProjectId() {
+  return (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "").trim();
+}
+function getFirebaseDatabaseId() {
+  const raw = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || "").trim();
+  if (!raw || raw === "(default)") return void 0;
+  return raw;
+}
+function getConfiguredAdminEmail() {
+  return (process.env.FIREBASE_ADMIN_EMAIL || "").trim().toLowerCase();
+}
+function stripSurroundingQuotes(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+function normalizePrivateKey(raw) {
+  let key = stripSurroundingQuotes(raw);
+  key = key.replace(/\\\\r\\\\n/g, "\n").replace(/\\\\n/g, "\n");
+  key = key.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n");
+  key = key.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return key.trim();
+}
+function isValidPemPrivateKey(key) {
+  return key.includes("-----BEGIN") && key.includes("PRIVATE KEY-----") && key.includes("-----END");
+}
+function tryParseJsonServiceAccount(rawJson) {
+  const candidates = [];
+  const trimmed = stripSurroundingQuotes(rawJson);
+  candidates.push(trimmed);
+  if (!trimmed.startsWith("{") && /^[A-Za-z0-9+/=_\-\s]+$/.test(trimmed) && trimmed.length > 64) {
+    try {
+      const decoded = Buffer.from(trimmed.replace(/\s+/g, ""), "base64").toString("utf8").trim();
+      if (decoded.startsWith("{")) {
+        candidates.push(decoded);
+      }
+    } catch {
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      try {
+        const fixed = candidate.replace(/\r?\n/g, "\\n");
+        return JSON.parse(fixed);
+      } catch {
+      }
+    }
+  }
+  return null;
+}
+function parseServiceAccountFromEnv() {
+  diagnostics.projectIdConfigured = Boolean(getFirebaseProjectId());
+  diagnostics.databaseId = getFirebaseDatabaseId() || "(default)";
+  const clientProject = (process.env.VITE_FIREBASE_PROJECT_ID || "").trim();
+  const serverProject = (process.env.FIREBASE_PROJECT_ID || "").trim();
+  const clientDb = (process.env.VITE_FIREBASE_DATABASE_ID || "").trim() || "(default)";
+  const serverDb = (process.env.FIREBASE_DATABASE_ID || "").trim() || clientDb;
+  if (clientProject && serverProject && clientProject !== serverProject || process.env.VITE_FIREBASE_DATABASE_ID && clientDb !== serverDb) {
+    recordAdminError("firebase_config_mismatch", "Firebase client and server must use the same project and database.");
+    return null;
+  }
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (rawJson) {
+    diagnostics.credentialSource = "service_account_json";
+    const parsed = tryParseJsonServiceAccount(rawJson);
+    if (!parsed) {
+      diagnostics.credentialsPresent = true;
+      recordAdminError(
+        "invalid_service_account_json",
+        "FIREBASE_SERVICE_ACCOUNT_JSON could not be parsed as valid JSON (or base64 JSON)."
+      );
+      return null;
+    }
+    const projectId2 = String(parsed.project_id || parsed.projectId || getFirebaseProjectId() || "").trim();
+    const clientEmail2 = String(parsed.client_email || parsed.clientEmail || "").trim();
+    const privateKeyRaw2 = String(parsed.private_key || parsed.privateKey || "").trim();
+    const privateKey = normalizePrivateKey(privateKeyRaw2);
+    if (!projectId2 || !clientEmail2 || !privateKey) {
+      diagnostics.credentialsPresent = true;
+      recordAdminError(
+        "incomplete_service_account_json",
+        "FIREBASE_SERVICE_ACCOUNT_JSON is missing project_id, client_email, or private_key."
+      );
+      return null;
+    }
+    if (!isValidPemPrivateKey(privateKey)) {
+      diagnostics.credentialsPresent = true;
+      recordAdminError(
+        "invalid_private_key_pem",
+        "FIREBASE_SERVICE_ACCOUNT_JSON private_key is not a valid PEM private key."
+      );
+      return null;
+    }
+    diagnostics.projectIdConfigured = true;
+    diagnostics.credentialsPresent = true;
+    const configuredProject = getFirebaseProjectId();
+    if (configuredProject && configuredProject !== projectId2) {
+      recordAdminError("project_id_mismatch", "Firebase service account and configured project IDs must match.");
+      return null;
+    }
+    return { projectId: projectId2, clientEmail: clientEmail2, privateKey };
+  }
+  const projectId = getFirebaseProjectId();
+  const clientEmail = stripSurroundingQuotes(process.env.FIREBASE_CLIENT_EMAIL || "");
+  const privateKeyRaw = process.env.FIREBASE_PRIVATE_KEY || "";
+  if (clientEmail || privateKeyRaw.trim()) {
+    diagnostics.credentialSource = "separate_env_vars";
+    diagnostics.credentialsPresent = true;
+    if (!projectId || !clientEmail || !privateKeyRaw.trim()) {
+      recordAdminError(
+        "incomplete_separate_env_vars",
+        "FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY must all be set together."
+      );
+      return null;
+    }
+    const privateKey = normalizePrivateKey(privateKeyRaw);
+    if (!isValidPemPrivateKey(privateKey)) {
+      recordAdminError(
+        "invalid_private_key_pem",
+        "FIREBASE_PRIVATE_KEY is not a valid PEM private key (check \\n escapes and full BEGIN/END lines)."
+      );
+      return null;
+    }
+    return { projectId, clientEmail, privateKey };
+  }
+  diagnostics.credentialSource = "none";
+  diagnostics.credentialsPresent = false;
+  diagnostics.lastErrorCode = "missing_credentials";
+  diagnostics.lastErrorMessage = "Set FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY).";
+  return null;
+}
+function getFirebaseAdminDiagnostics() {
+  const sa = parseServiceAccountFromEnv();
+  return {
+    ...diagnostics,
+    projectIdConfigured: Boolean(getFirebaseProjectId() || sa?.projectId),
+    databaseId: getFirebaseDatabaseId() || "(default)"
+  };
+}
+function hasFirebaseServerCredentials() {
+  return Boolean(parseServiceAccountFromEnv());
+}
+function isFirebaseTokenVerificationConfigured() {
+  return Boolean(getFirebaseProjectId() || parseServiceAccountFromEnv());
+}
+var cachedAuthApp = null;
+var cachedAuthClient = null;
+function getVerificationAuth() {
+  const serviceAccount = parseServiceAccountFromEnv();
+  const projectId = serviceAccount?.projectId || "";
+  if (!projectId || !serviceAccount) return null;
+  if (cachedAuthClient) return cachedAuthClient;
+  try {
+    const existing = getApps().find((a) => a.name === AUTH_APP_NAME);
+    if (existing) {
+      cachedAuthApp = existing;
+    } else {
+      cachedAuthApp = initializeApp({ projectId, credential: cert(serviceAccount) }, AUTH_APP_NAME);
+    }
+    cachedAuthClient = getAuth(cachedAuthApp);
+    diagnostics.authReady = true;
+    return cachedAuthClient;
+  } catch (err) {
+    diagnostics.authReady = false;
+    recordAdminError(
+      "auth_init_failed",
+      err instanceof Error ? err.message : "Unable to initialize Firebase Auth verifier."
+    );
+    return null;
+  }
+}
+var cachedFirestoreApp = null;
+var cachedFirestoreClient = null;
+var cachedFirestoreKey = "";
+function getFirebaseAdminFirestore() {
+  const sa = parseServiceAccountFromEnv();
+  if (!sa) {
+    diagnostics.firestoreReady = false;
+    return null;
+  }
+  const dbId = getFirebaseDatabaseId();
+  const key = `${sa.projectId}::${sa.clientEmail}::${dbId || "(default)"}`;
+  if (cachedFirestoreClient && cachedFirestoreKey === key) {
+    return cachedFirestoreClient;
+  }
+  try {
+    const existing = getApps().find((a) => a.name === FIRESTORE_APP_NAME);
+    if (existing) {
+      cachedFirestoreApp = existing;
+    } else {
+      cachedFirestoreApp = initializeApp(
+        {
+          credential: cert(sa),
+          projectId: sa.projectId
+        },
+        FIRESTORE_APP_NAME
+      );
+    }
+    cachedFirestoreClient = dbId ? getFirestore(cachedFirestoreApp, dbId) : getFirestore(cachedFirestoreApp);
+    cachedFirestoreKey = key;
+    diagnostics.firestoreReady = false;
+    diagnostics.lastErrorCode = null;
+    diagnostics.lastErrorMessage = null;
+    return cachedFirestoreClient;
+  } catch (err) {
+    cachedFirestoreClient = null;
+    cachedFirestoreKey = "";
+    diagnostics.firestoreReady = false;
+    recordAdminError(
+      "firestore_init_failed",
+      err instanceof Error ? err.message : "Failed to initialize Firebase Admin Firestore."
+    );
+    return null;
+  }
+}
+async function probeFirebaseFirestore() {
+  const db = getFirebaseAdminFirestore();
+  if (!db) {
+    diagnostics.firestoreReady = false;
+    return getFirebaseAdminDiagnostics();
+  }
+  try {
+    await db.collection("test").doc("connection").get();
+    diagnostics.firestoreReady = true;
+    diagnostics.lastErrorCode = null;
+    diagnostics.lastErrorMessage = null;
+  } catch (err) {
+    diagnostics.firestoreReady = false;
+    const code = err?.code;
+    recordAdminError(String(code || "firestore_probe_failed"), "Cloud Firestore probe failed.");
+  }
+  return getFirebaseAdminDiagnostics();
+}
+var VALID_ROLES = /* @__PURE__ */ new Set([
+  "super_admin",
+  "offer_admin",
+  "analyst"
+]);
+async function verifyFirebaseAdminToken(idToken) {
+  if (!idToken || idToken.split(".").length !== 3) {
+    return null;
+  }
+  const auth = getVerificationAuth();
+  if (!auth) return null;
+  try {
+    const decoded = await auth.verifyIdToken(idToken, true);
+    const email = String(decoded.email || "").trim().toLowerCase();
+    const emailVerified = Boolean(decoded.email_verified);
+    if (!email || !emailVerified) {
+      return null;
+    }
+    const db = getFirebaseAdminFirestore();
+    const configuredAdminEmail = getConfiguredAdminEmail();
+    if (!db) return null;
+    const adminRef = db.collection("admins").doc(decoded.uid);
+    let snap = await adminRef.get();
+    if (!snap.exists && configuredAdminEmail && email === configuredAdminEmail) {
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      try {
+        await adminRef.create({ email, role: "super_admin", isActive: true, createdAt: nowIso, updatedAt: nowIso });
+      } catch {
+      }
+      snap = await adminRef.get();
+    }
+    if (!snap.exists) return null;
+    const data = snap.data();
+    if (!data || data.isActive !== true || data.email && data.email.trim().toLowerCase() !== email) return null;
+    const role = String(data.role || "").trim();
+    if (!VALID_ROLES.has(role)) return null;
+    return { uid: decoded.uid, email, role, emailVerified: true };
+  } catch (err) {
+    console.warn(
+      "[FirebaseAdmin] verifyIdToken failed:",
+      err instanceof Error ? err.message : "unknown"
+    );
+    return null;
+  }
+}
+
 // src/server/offers-service.ts
-import crypto from "crypto";
+import crypto2 from "crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "fs";
 import path from "path";
 
@@ -2856,186 +3165,767 @@ var CONFIGURED_OFFERS = [
   }
 ];
 
-// src/server/firebase-admin.ts
-import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
-import { getFirestore } from "firebase-admin/firestore";
-var AUTH_APP_NAME = "ddst-auth-verify";
-var FIRESTORE_APP_NAME = "ddst-firestore-admin";
-function getFirebaseProjectId() {
-  return (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "").trim();
+// src/server/firestore-scratch.ts
+import crypto from "crypto";
+
+// src/lib/dubai-time.ts
+var DUBAI_TIMEZONE = "Asia/Dubai";
+function getDubaiDateIso(date = /* @__PURE__ */ new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: DUBAI_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === "year")?.value ?? "2026";
+  const month = parts.find((p) => p.type === "month")?.value ?? "01";
+  const day = parts.find((p) => p.type === "day")?.value ?? "01";
+  return `${year}-${month}-${day}`;
 }
-function getFirebaseDatabaseId() {
-  const raw = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || "").trim();
-  if (!raw || raw === "(default)") return void 0;
-  return raw;
-}
-function getConfiguredAdminEmail() {
-  return (process.env.FIREBASE_ADMIN_EMAIL || "").trim().toLowerCase();
-}
-function normalizePrivateKey(raw) {
-  const trimmed = raw.trim();
-  const unquoted = trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'") ? trimmed.slice(1, -1) : trimmed;
-  return unquoted.replace(/\\n/g, "\n");
-}
-function parseServiceAccountFromEnv() {
-  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
-  if (rawJson) {
-    try {
-      const normalizedJson = rawJson.startsWith('"') && rawJson.endsWith('"') || rawJson.startsWith("'") && rawJson.endsWith("'") ? rawJson.slice(1, -1) : rawJson;
-      const parsed = JSON.parse(normalizedJson);
-      const projectId2 = String(parsed.project_id || parsed.projectId || "").trim();
-      const clientEmail2 = String(parsed.client_email || parsed.clientEmail || "").trim();
-      const privateKeyRaw2 = String(parsed.private_key || parsed.privateKey || "").trim();
-      if (projectId2 && clientEmail2 && privateKeyRaw2) {
-        return {
-          projectId: projectId2,
-          clientEmail: clientEmail2,
-          privateKey: normalizePrivateKey(privateKeyRaw2)
-        };
-      }
-    } catch {
-      console.warn("[FirebaseAdmin] Invalid FIREBASE_SERVICE_ACCOUNT_JSON format; falling back safely.");
-    }
+function parseDubaiTimestampMs(value, boundary = "start") {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const timeSuffix = boundary === "end" ? "23:59:59.999+04:00" : "00:00:00.000+04:00";
+    const ms2 = Date.parse(`${trimmed}T${timeSuffix}`);
+    return Number.isNaN(ms2) ? null : ms2;
   }
-  const projectId = getFirebaseProjectId();
-  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || "").trim();
-  const privateKeyRaw = (process.env.FIREBASE_PRIVATE_KEY || "").trim();
-  if (projectId && clientEmail && privateKeyRaw) {
-    return {
-      projectId,
-      clientEmail,
-      privateKey: normalizePrivateKey(privateKeyRaw)
-    };
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed)) {
+    const normalized = trimmed.length === 16 ? `${trimmed}:00` : trimmed;
+    const ms2 = Date.parse(`${normalized}+04:00`);
+    return Number.isNaN(ms2) ? null : ms2;
   }
-  return null;
+  const ms = Date.parse(trimmed);
+  return Number.isNaN(ms) ? null : ms;
 }
-function hasFirebaseServerCredentials() {
-  return Boolean(parseServiceAccountFromEnv());
+function getDubaiIsoWeekday(isoDate) {
+  const ms = parseDubaiTimestampMs(isoDate, "start");
+  if (ms === null) return 1;
+  const shifted = new Date(ms + 4 * 60 * 60 * 1e3);
+  const utcDay = shifted.getUTCDay();
+  return utcDay === 0 ? 7 : utcDay;
 }
-function isFirebaseTokenVerificationConfigured() {
-  return Boolean(getFirebaseProjectId() || parseServiceAccountFromEnv());
-}
-var cachedAuthApp = null;
-var cachedAuthClient = null;
-function getVerificationAuth() {
-  const projectId = getFirebaseProjectId() || parseServiceAccountFromEnv()?.projectId || "";
-  if (!projectId) return null;
-  if (cachedAuthClient) return cachedAuthClient;
-  const existing = getApps().find((a) => a.name === AUTH_APP_NAME);
-  if (existing) {
-    cachedAuthApp = existing;
-  } else {
-    cachedAuthApp = initializeApp({ projectId }, AUTH_APP_NAME);
-  }
-  cachedAuthClient = getAuth(cachedAuthApp);
-  return cachedAuthClient;
-}
-var cachedFirestoreApp = null;
-var cachedFirestoreClient = null;
-var cachedFirestoreKey = "";
-function getFirebaseAdminFirestore() {
-  const sa = parseServiceAccountFromEnv();
-  if (!sa) return null;
-  const dbId = getFirebaseDatabaseId();
-  const key = `${sa.projectId}::${sa.clientEmail}::${dbId || "(default)"}`;
-  if (cachedFirestoreClient && cachedFirestoreKey === key) {
-    return cachedFirestoreClient;
-  }
-  const existing = getApps().find((a) => a.name === FIRESTORE_APP_NAME);
-  if (existing) {
-    cachedFirestoreApp = existing;
-  } else {
-    cachedFirestoreApp = initializeApp(
-      {
-        credential: cert(sa),
-        projectId: sa.projectId
-      },
-      FIRESTORE_APP_NAME
-    );
-  }
-  cachedFirestoreClient = dbId ? getFirestore(cachedFirestoreApp, dbId) : getFirestore(cachedFirestoreApp);
-  cachedFirestoreKey = key;
-  return cachedFirestoreClient;
-}
-var VALID_ROLES = /* @__PURE__ */ new Set([
-  "super_admin",
-  "offer_admin",
-  "analyst"
-]);
-async function verifyFirebaseAdminToken(idToken) {
-  if (!idToken || idToken.split(".").length !== 3) {
-    return null;
-  }
-  const auth = getVerificationAuth();
-  if (!auth) return null;
-  try {
-    const decoded = await auth.verifyIdToken(idToken, false);
-    const email = String(decoded.email || "").trim().toLowerCase();
-    const emailVerified = Boolean(decoded.email_verified);
-    if (!email || !emailVerified) {
-      return null;
-    }
-    const db = getFirebaseAdminFirestore();
-    const configuredAdminEmail = getConfiguredAdminEmail();
-    if (db) {
-      const adminRef = db.collection("admins").doc(decoded.uid);
-      const snap = await adminRef.get();
-      if (snap.exists) {
-        const data = snap.data();
-        if (!data || data.isActive !== true) return null;
-        const role = String(data.role || "").trim();
-        if (!VALID_ROLES.has(role)) return null;
-        return {
-          uid: decoded.uid,
-          email,
-          role,
-          emailVerified: true
-        };
-      }
-      if (configuredAdminEmail && email === configuredAdminEmail) {
-        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        try {
-          await adminRef.create({
-            email,
-            role: "super_admin",
-            isActive: true,
-            createdAt: nowIso,
-            updatedAt: nowIso
-          });
-        } catch {
-        }
-        return {
-          uid: decoded.uid,
-          email,
-          role: "super_admin",
-          emailVerified: true
-        };
-      }
-    } else if (configuredAdminEmail && email === configuredAdminEmail) {
-      return {
-        uid: decoded.uid,
-        email,
-        role: "super_admin",
-        emailVerified: true
-      };
-    }
-    const claimRole = String(decoded.role || "").trim();
-    if (VALID_ROLES.has(claimRole)) {
-      return {
-        uid: decoded.uid,
-        email,
-        role: claimRole,
-        emailVerified: true
-      };
-    }
-    return null;
-  } catch {
-    return null;
+function durationToMs(value, unit) {
+  const numeric = Math.max(0, Number(value) || 0);
+  if (numeric <= 0) return 0;
+  switch (unit) {
+    case "seconds":
+      return numeric * 1e3;
+    case "minutes":
+      return numeric * 60 * 1e3;
+    case "hours":
+      return numeric * 60 * 60 * 1e3;
+    case "days":
+      return numeric * 24 * 60 * 60 * 1e3;
+    default:
+      return 0;
   }
 }
 
+// src/server/firestore-scratch.ts
+var ScratchServiceError = class extends Error {
+  constructor(message, statusCode = 500, code = "scratch_error") {
+    super(message);
+    this.name = "ScratchServiceError";
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+};
+function safeToIsoString(value, fallbackIso) {
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+    return fallbackIso;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const ms = value > 1e12 ? value : value * 1e3;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+    return fallbackIso;
+  }
+  if (value && typeof value === "object") {
+    const maybeTs = value;
+    if (typeof maybeTs.toDate === "function") {
+      try {
+        const d = maybeTs.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d.toISOString();
+      } catch {
+        return fallbackIso;
+      }
+    }
+    const secs = typeof maybeTs._seconds === "number" ? maybeTs._seconds : typeof maybeTs.seconds === "number" ? maybeTs.seconds : null;
+    if (secs !== null && Number.isFinite(secs)) {
+      const d = new Date(secs * 1e3);
+      if (!Number.isNaN(d.getTime())) return d.toISOString();
+    }
+  }
+  return fallbackIso;
+}
+function safeParseMs(value) {
+  if (typeof value === "string") {
+    const ms2 = Date.parse(value);
+    return Number.isNaN(ms2) ? 0 : ms2;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e12 ? value : value * 1e3;
+  }
+  const iso = safeToIsoString(value, "");
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+function clampInt(raw, min, max, fallback) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+function normalizeScratchSettings(raw, defaults) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const fallbackIso = defaults.updatedAt || (/* @__PURE__ */ new Date()).toISOString();
+  return {
+    isEnabled: typeof src.isEnabled === "boolean" ? src.isEnabled : defaults.isEnabled !== false,
+    popupDelaySeconds: clampInt(
+      src.popupDelaySeconds,
+      0,
+      60,
+      clampInt(defaults.popupDelaySeconds, 0, 60, 3)
+    ),
+    expiryMinutes: clampInt(
+      src.expiryMinutes,
+      1,
+      1440,
+      clampInt(defaults.expiryMinutes, 1, 1440, 10)
+    ),
+    dailyScratchLimit: clampInt(
+      src.dailyScratchLimit,
+      1,
+      20,
+      clampInt(defaults.dailyScratchLimit, 1, 20, 1)
+    ),
+    soundEnabled: typeof src.soundEnabled === "boolean" ? src.soundEnabled : defaults.soundEnabled !== false,
+    updatedAt: safeToIsoString(src.updatedAt, fallbackIso)
+  };
+}
+function normalizeScratchReward(id, raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : "";
+  const couponCode = typeof raw.couponCode === "string" ? raw.couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "") : "";
+  const discountAed = clampInt(raw.discountAed, 0, 5e3, 0);
+  if (!title || !couponCode || discountAed < 1) {
+    return null;
+  }
+  const maxUsesRaw = raw.maxTotalUses;
+  const maxTotalUses = maxUsesRaw === null || maxUsesRaw === void 0 || maxUsesRaw === "" ? null : clampInt(maxUsesRaw, 1, 1e6, 1);
+  return {
+    id,
+    title: title.slice(0, 120),
+    badge: typeof raw.badge === "string" && raw.badge.trim() ? raw.badge.trim().slice(0, 60) : "Desert Reward",
+    couponCode,
+    discountAed,
+    weight: clampInt(raw.weight, 1, 1e3, 25),
+    eligiblePackageIds: Array.isArray(raw.eligiblePackageIds) ? raw.eligiblePackageIds.map(String).filter(Boolean) : [],
+    isActive: raw.isActive !== false,
+    maxTotalUses,
+    currentUses: clampInt(raw.currentUses, 0, 1e7, 0),
+    sortOrder: clampInt(raw.sortOrder, 0, 1e5, 100),
+    createdAt: safeToIsoString(raw.createdAt, nowIso),
+    updatedAt: safeToIsoString(raw.updatedAt, nowIso)
+  };
+}
+function normalizeScratchClaim(id, raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const statusRaw = String(raw.status || "active");
+  const status = statusRaw === "redeemed" || statusRaw === "expired" ? statusRaw : "active";
+  const revealedAt = safeToIsoString(raw.revealedAt, nowIso);
+  const expiresAt = safeToIsoString(raw.expiresAt, revealedAt);
+  const redeemedAt = raw.redeemedAt ? safeToIsoString(raw.redeemedAt, revealedAt) : null;
+  return {
+    id,
+    visitorKey: String(raw.visitorKey || ""),
+    rewardId: String(raw.rewardId || ""),
+    title: String(raw.title || "Desert Reward"),
+    badge: String(raw.badge || "Desert Reward"),
+    baseCouponCode: String(raw.baseCouponCode || "").toUpperCase(),
+    uniqueCode: String(raw.uniqueCode || "").toUpperCase(),
+    discountAed: clampInt(raw.discountAed, 0, 5e3, 0),
+    eligiblePackageIds: Array.isArray(raw.eligiblePackageIds) ? raw.eligiblePackageIds.map(String).filter(Boolean) : [],
+    dubaiDate: typeof raw.dubaiDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.dubaiDate) ? raw.dubaiDate : getDubaiDateIso(new Date(safeParseMs(revealedAt) || Date.now())),
+    revealedAt,
+    expiresAt,
+    status,
+    bookingReference: raw.bookingReference ? String(raw.bookingReference) : null,
+    redeemedAt
+  };
+}
+function normalizeScratchRedemption(id, raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  return {
+    id,
+    claimId: src.claimId ? String(src.claimId) : null,
+    rewardId: String(src.rewardId || ""),
+    rewardTitle: String(src.rewardTitle || ""),
+    couponCode: String(src.couponCode || "").toUpperCase(),
+    bookingReference: String(src.bookingReference || ""),
+    customerIdentifier: String(src.customerIdentifier || ""),
+    customerEmail: src.customerEmail ? String(src.customerEmail) : null,
+    packageId: String(src.packageId || ""),
+    travelDate: String(src.travelDate || ""),
+    adults: clampInt(src.adults, 1, 500, 1),
+    children: clampInt(src.children, 0, 500, 0),
+    originalAmountAed: Number(src.originalAmountAed) || 0,
+    discountAmountAed: Number(src.discountAmountAed) || 0,
+    finalAmountAed: Number(src.finalAmountAed) || 0,
+    status: src.status === "cancelled" || src.status === "reversed" ? src.status : "applied",
+    redeemedAt: safeToIsoString(src.redeemedAt, nowIso)
+  };
+}
+var initializedDbKeys = /* @__PURE__ */ new WeakSet();
+var initializingDbPromises = /* @__PURE__ */ new WeakMap();
+async function ensureScratchDefaultsInFirestore(db, defaultSettings, defaultRewards) {
+  if (initializedDbKeys.has(db)) return;
+  const existingPromise = initializingDbPromises.get(db);
+  if (existingPromise) {
+    return existingPromise;
+  }
+  const run = (async () => {
+    const settingsRef = db.collection("scratch_settings").doc("default");
+    const rewardsCol = db.collection("scratch_rewards");
+    await db.runTransaction(async (tx) => {
+      const [settingsSnap, rewardsProbeSnap] = await Promise.all([
+        tx.get(settingsRef),
+        tx.get(rewardsCol.limit(1))
+      ]);
+      if (settingsSnap.exists) return;
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      tx.create(settingsRef, {
+        isEnabled: defaultSettings.isEnabled !== false,
+        popupDelaySeconds: clampInt(defaultSettings.popupDelaySeconds, 0, 60, 3),
+        expiryMinutes: clampInt(defaultSettings.expiryMinutes, 1, 1440, 10),
+        dailyScratchLimit: clampInt(defaultSettings.dailyScratchLimit, 1, 20, 1),
+        soundEnabled: defaultSettings.soundEnabled !== false,
+        updatedAt: nowIso
+      });
+      if (rewardsProbeSnap.empty) {
+        for (const reward of defaultRewards) {
+          tx.create(rewardsCol.doc(reward.id), {
+            ...reward,
+            eligiblePackageIds: reward.eligiblePackageIds || [],
+            createdAt: reward.createdAt || nowIso,
+            updatedAt: reward.updatedAt || nowIso
+          });
+        }
+      }
+    });
+    initializedDbKeys.add(db);
+  })();
+  initializingDbPromises.set(db, run);
+  try {
+    await run;
+  } finally {
+    initializingDbPromises.delete(db);
+  }
+}
+async function updateScratchSettingsInFirestore(db, payload, defaultSettings, defaultRewards) {
+  await ensureScratchDefaultsInFirestore(db, defaultSettings, defaultRewards);
+  const settingsRef = db.collection("scratch_settings").doc("default");
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(settingsRef);
+    const current = normalizeScratchSettings(
+      snap.exists ? snap.data() : null,
+      defaultSettings
+    );
+    const next = {
+      isEnabled: typeof payload.isEnabled === "boolean" ? payload.isEnabled : current.isEnabled,
+      popupDelaySeconds: payload.popupDelaySeconds !== void 0 ? clampInt(payload.popupDelaySeconds, 0, 60, current.popupDelaySeconds) : current.popupDelaySeconds,
+      expiryMinutes: payload.expiryMinutes !== void 0 ? clampInt(payload.expiryMinutes, 1, 1440, current.expiryMinutes) : current.expiryMinutes,
+      dailyScratchLimit: payload.dailyScratchLimit !== void 0 ? clampInt(payload.dailyScratchLimit, 1, 20, current.dailyScratchLimit) : current.dailyScratchLimit,
+      soundEnabled: typeof payload.soundEnabled === "boolean" ? payload.soundEnabled : current.soundEnabled,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    tx.set(settingsRef, next, { merge: true });
+    return next;
+  });
+}
+async function getScratchRewardsFromFirestore(db, defaultSettings, defaultRewards) {
+  await ensureScratchDefaultsInFirestore(db, defaultSettings, defaultRewards);
+  const snap = await db.collection("scratch_rewards").get();
+  const rewards = [];
+  for (const docSnap of snap.docs) {
+    const normalized = normalizeScratchReward(docSnap.id, docSnap.data());
+    if (normalized) rewards.push(normalized);
+  }
+  return rewards.sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
+}
+async function upsertScratchRewardInFirestore(db, validated, existingId) {
+  return db.runTransaction(async (tx) => {
+    const rewardsCol = db.collection("scratch_rewards");
+    const allSnap = await tx.get(rewardsCol);
+    const targetRef = rewardsCol.doc(existingId || validated.id);
+    const existingDoc = allSnap.docs.find((d) => d.id === (existingId || validated.id));
+    if (existingId && !existingDoc) {
+      throw new ScratchServiceError("Scratch reward not found.", 404, "reward_not_found");
+    }
+    const collision = allSnap.docs.find((d) => {
+      if (d.id === targetRef.id) return false;
+      const code = String(d.data().couponCode || "").trim().toUpperCase();
+      return code === validated.couponCode.toUpperCase();
+    });
+    if (collision) {
+      const colTitle = String(collision.data().title || "another reward");
+      throw new ScratchServiceError(
+        `Coupon code "${validated.couponCode}" is already used by "${colTitle}".`,
+        409,
+        "coupon_code_collision"
+      );
+    }
+    const existingData = existingDoc ? normalizeScratchReward(existingDoc.id, existingDoc.data()) : null;
+    const record = {
+      ...validated,
+      id: targetRef.id,
+      currentUses: existingData ? existingData.currentUses : validated.currentUses ?? 0,
+      createdAt: existingData ? existingData.createdAt : validated.createdAt,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    tx.set(targetRef, record, { merge: false });
+    return record;
+  });
+}
+async function deleteScratchRewardInFirestore(db, rewardId) {
+  const redemptionsSnap = await db.collection("scratch_redemptions").where("rewardId", "==", rewardId).limit(1).get();
+  const rewardRef = db.collection("scratch_rewards").doc(rewardId);
+  if (!redemptionsSnap.empty) {
+    await rewardRef.set(
+      { isActive: false, updatedAt: (/* @__PURE__ */ new Date()).toISOString() },
+      { merge: true }
+    );
+  } else {
+    await rewardRef.delete();
+  }
+}
+async function getScratchPublicStateFromFirestore(db, visitorKey, defaultSettings, defaultRewards) {
+  await ensureScratchDefaultsInFirestore(db, defaultSettings, defaultRewards);
+  const nowMs = Date.now();
+  const dubaiDate = getDubaiDateIso(new Date(nowMs));
+  const [settingsSnap, rewardsSnap, claimsSnap] = await Promise.all([
+    db.collection("scratch_settings").doc("default").get(),
+    db.collection("scratch_rewards").get(),
+    db.collection("scratch_claims").where("visitorKey", "==", visitorKey).get()
+  ]);
+  const settings = normalizeScratchSettings(
+    settingsSnap.exists ? settingsSnap.data() : null,
+    defaultSettings
+  );
+  let hasActiveReward = false;
+  for (const docSnap of rewardsSnap.docs) {
+    const reward = normalizeScratchReward(docSnap.id, docSnap.data());
+    if (reward && reward.isActive && (reward.maxTotalUses === null || reward.currentUses < reward.maxTotalUses)) {
+      hasActiveReward = true;
+      break;
+    }
+  }
+  let activeClaim = null;
+  let scratchesToday = 0;
+  for (const docSnap of claimsSnap.docs) {
+    const claim = normalizeScratchClaim(docSnap.id, docSnap.data());
+    if (!claim) continue;
+    if (claim.dubaiDate === dubaiDate) {
+      scratchesToday += 1;
+    }
+    if (claim.status === "active" && safeParseMs(claim.expiresAt) > nowMs) {
+      if (!activeClaim || safeParseMs(claim.revealedAt) > safeParseMs(activeClaim.revealedAt)) {
+        activeClaim = claim;
+      }
+    }
+  }
+  const remainingScratchesToday = Math.max(0, settings.dailyScratchLimit - scratchesToday);
+  return {
+    settings,
+    activeClaim,
+    scratchesToday,
+    remainingScratchesToday,
+    canScratch: Boolean(
+      settings.isEnabled && !activeClaim && remainingScratchesToday > 0 && hasActiveReward
+    ),
+    serverNowMs: nowMs,
+    dubaiDate
+  };
+}
+async function revealScratchRewardInFirestore(db, visitorKey, defaultSettings, defaultRewards) {
+  await ensureScratchDefaultsInFirestore(db, defaultSettings, defaultRewards);
+  const settingsRef = db.collection("scratch_settings").doc("default");
+  const rewardsCol = db.collection("scratch_rewards");
+  const claimsCol = db.collection("scratch_claims");
+  return db.runTransaction(async (tx) => {
+    const nowMs = Date.now();
+    const dubaiDate = getDubaiDateIso(new Date(nowMs));
+    const [settingsSnap, rewardsSnap, claimsSnap] = await Promise.all([
+      tx.get(settingsRef),
+      tx.get(rewardsCol),
+      tx.get(claimsCol.where("visitorKey", "==", visitorKey))
+    ]);
+    const settings = normalizeScratchSettings(
+      settingsSnap.exists ? settingsSnap.data() : null,
+      defaultSettings
+    );
+    if (!settings.isEnabled) {
+      throw new ScratchServiceError(
+        "Scratch & Win rewards are currently paused.",
+        409,
+        "scratch_disabled"
+      );
+    }
+    const pool = [];
+    for (const docSnap of rewardsSnap.docs) {
+      const reward = normalizeScratchReward(docSnap.id, docSnap.data());
+      if (reward && reward.isActive && (reward.maxTotalUses === null || reward.currentUses < reward.maxTotalUses)) {
+        pool.push(reward);
+      }
+    }
+    const expiredClaimRefs = [];
+    let existingActive = null;
+    let scratchesToday = 0;
+    for (const docSnap of claimsSnap.docs) {
+      const claim = normalizeScratchClaim(docSnap.id, docSnap.data());
+      if (!claim) continue;
+      if (claim.dubaiDate === dubaiDate) {
+        scratchesToday += 1;
+      }
+      if (claim.status === "active") {
+        const expMs = safeParseMs(claim.expiresAt);
+        if (expMs <= nowMs) {
+          expiredClaimRefs.push({ ref: docSnap.ref });
+        } else if (!existingActive || safeParseMs(claim.revealedAt) > safeParseMs(existingActive.revealedAt)) {
+          existingActive = claim;
+        }
+      }
+    }
+    for (const item of expiredClaimRefs) {
+      tx.update(item.ref, { status: "expired" });
+    }
+    if (existingActive) {
+      const remainingScratchesToday = Math.max(0, settings.dailyScratchLimit - scratchesToday);
+      return {
+        settings,
+        activeClaim: existingActive,
+        scratchesToday,
+        remainingScratchesToday,
+        canScratch: false,
+        serverNowMs: nowMs,
+        dubaiDate
+      };
+    }
+    if (scratchesToday >= settings.dailyScratchLimit) {
+      throw new ScratchServiceError(
+        `Daily scratch limit (${settings.dailyScratchLimit}) reached for today. Come back tomorrow!`,
+        429,
+        "daily_limit_reached"
+      );
+    }
+    if (pool.length === 0) {
+      throw new ScratchServiceError(
+        "No active scratch rewards are available right now.",
+        409,
+        "no_active_rewards"
+      );
+    }
+    const totalWeight = pool.reduce((sum, r) => sum + Math.max(1, Math.round(r.weight || 1)), 0);
+    let pick = crypto.randomInt(1, Math.max(1, totalWeight) + 1);
+    let chosen = pool[0];
+    for (const candidate of pool) {
+      pick -= Math.max(1, Math.round(candidate.weight || 1));
+      if (pick <= 0) {
+        chosen = candidate;
+        break;
+      }
+    }
+    const uniqueSuffix = crypto.randomBytes(8).toString("hex").toUpperCase();
+    const uniqueCode = `${chosen.couponCode.toUpperCase()}-${uniqueSuffix}`;
+    const revealedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + settings.expiryMinutes * 6e4).toISOString();
+    const claimId = crypto.randomUUID();
+    const newClaim = {
+      id: claimId,
+      visitorKey,
+      rewardId: chosen.id,
+      title: chosen.title,
+      badge: chosen.badge,
+      baseCouponCode: chosen.couponCode.toUpperCase(),
+      uniqueCode,
+      discountAed: chosen.discountAed,
+      eligiblePackageIds: Array.isArray(chosen.eligiblePackageIds) ? [...chosen.eligiblePackageIds] : [],
+      dubaiDate,
+      revealedAt,
+      expiresAt,
+      status: "active",
+      bookingReference: null,
+      redeemedAt: null
+    };
+    tx.create(claimsCol.doc(claimId), newClaim);
+    const nextScratchesToday = scratchesToday + 1;
+    return {
+      settings,
+      activeClaim: newClaim,
+      scratchesToday: nextScratchesToday,
+      remainingScratchesToday: Math.max(0, settings.dailyScratchLimit - nextScratchesToday),
+      canScratch: false,
+      serverNowMs: nowMs,
+      dubaiDate
+    };
+  });
+}
+async function findScratchCouponInFirestore(db, cleanCoupon, visitorKey) {
+  if (!cleanCoupon) {
+    return { claim: null, reward: null, errorReason: null };
+  }
+  const nowMs = Date.now();
+  const claimSnap = await db.collection("scratch_claims").where("uniqueCode", "==", cleanCoupon).limit(1).get();
+  if (!claimSnap.empty) {
+    const docSnap = claimSnap.docs[0];
+    const claim = normalizeScratchClaim(docSnap.id, docSnap.data());
+    if (!claim) {
+      return { claim: null, reward: null, errorReason: "Invalid scratch coupon record." };
+    }
+    if (!visitorKey || claim.visitorKey !== visitorKey) {
+      return { claim: null, reward: null, errorReason: "This scratch coupon belongs to another visitor session." };
+    }
+    if (claim.status === "redeemed") {
+      return {
+        claim,
+        reward: null,
+        errorReason: "This scratch coupon has already been redeemed."
+      };
+    }
+    if (claim.status === "expired" || safeParseMs(claim.expiresAt) <= nowMs) {
+      return {
+        claim,
+        reward: null,
+        errorReason: "Your scratch coupon has expired and can no longer be applied."
+      };
+    }
+    const rewardSnap2 = await db.collection("scratch_rewards").doc(claim.rewardId).get();
+    const reward = rewardSnap2.exists ? normalizeScratchReward(rewardSnap2.id, rewardSnap2.data()) : null;
+    if (!reward || !reward.isActive) {
+      return {
+        claim,
+        reward,
+        errorReason: "This scratch coupon is currently disabled by the operator."
+      };
+    }
+    if (reward.maxTotalUses !== null && reward.currentUses >= reward.maxTotalUses) {
+      return {
+        claim,
+        reward,
+        errorReason: "This scratch coupon has reached its maximum total redemptions."
+      };
+    }
+    return { claim, reward, errorReason: null };
+  }
+  const rewardSnap = await db.collection("scratch_rewards").where("couponCode", "==", cleanCoupon).limit(1).get();
+  if (!rewardSnap.empty) {
+    const docSnap = rewardSnap.docs[0];
+    const reward = normalizeScratchReward(docSnap.id, docSnap.data());
+    if (!reward) {
+      return { claim: null, reward: null, errorReason: null };
+    }
+    if (!reward.isActive) {
+      return {
+        claim: null,
+        reward,
+        errorReason: `Coupon "${cleanCoupon}" is currently inactive.`
+      };
+    }
+    if (reward.maxTotalUses !== null && reward.currentUses >= reward.maxTotalUses) {
+      return {
+        claim: null,
+        reward,
+        errorReason: `Coupon "${cleanCoupon}" has reached its redemption cap.`
+      };
+    }
+    let activeClaim = null;
+    if (visitorKey) {
+      const vcSnap = await db.collection("scratch_claims").where("visitorKey", "==", visitorKey).get();
+      for (const cDoc of vcSnap.docs) {
+        const c = normalizeScratchClaim(cDoc.id, cDoc.data());
+        if (c && c.rewardId === reward.id && c.status === "active" && safeParseMs(c.expiresAt) > nowMs) {
+          activeClaim = c;
+          break;
+        }
+      }
+    }
+    return activeClaim ? { claim: activeClaim, reward, errorReason: null } : { claim: null, reward: null, errorReason: "Reveal your scratch reward before using this coupon." };
+  }
+  return { claim: null, reward: null, errorReason: null };
+}
+async function redeemScratchCouponInFirestore(db, params, existingTransaction) {
+  const redemptionsCol = db.collection("scratch_redemptions");
+  const rewardRef = db.collection("scratch_rewards").doc(params.rewardId);
+  const claimRef = params.claimId ? db.collection("scratch_claims").doc(params.claimId) : null;
+  const notifRef = db.collection("notifications").doc(`ntf_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`);
+  const redeem = async (tx) => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const reads = [
+      tx.get(rewardRef),
+      tx.get(redemptionsCol.where("bookingReference", "==", params.bookingReference)),
+      tx.get(redemptionsCol.where("rewardId", "==", params.rewardId))
+    ];
+    if (claimRef) {
+      reads.push(tx.get(claimRef));
+    }
+    const results = await Promise.all(reads);
+    const rewardSnap = results[0];
+    const bookingRedSnap = results[1];
+    const rewardRedSnap = results[2];
+    const claimSnap = claimRef ? results[3] : null;
+    for (const d of bookingRedSnap.docs) {
+      if (d.data().status === "applied") {
+        throw new ScratchServiceError(
+          `Duplicate coupon redemption rejected for booking reference ${params.bookingReference}.`,
+          409,
+          "duplicate_booking_redemption"
+        );
+      }
+    }
+    for (const d of rewardRedSnap.docs) {
+      const rData = d.data();
+      if (rData.status === "applied" && rData.customerIdentifier === params.customerIdentifier) {
+        throw new ScratchServiceError(
+          "This promotional coupon has already been redeemed for your contact details.",
+          409,
+          "duplicate_customer_redemption"
+        );
+      }
+    }
+    if (!rewardSnap.exists) {
+      throw new ScratchServiceError("Scratch reward not found.", 404, "reward_not_found");
+    }
+    const currentReward = normalizeScratchReward(
+      rewardSnap.id,
+      rewardSnap.data()
+    );
+    if (!currentReward || !currentReward.isActive) {
+      throw new ScratchServiceError(
+        "This scratch coupon is no longer active.",
+        409,
+        "reward_inactive"
+      );
+    }
+    if (currentReward.maxTotalUses !== null && currentReward.currentUses >= currentReward.maxTotalUses) {
+      throw new ScratchServiceError(
+        "This scratch coupon has reached its maximum redemption limit.",
+        409,
+        "reward_cap_reached"
+      );
+    }
+    if (!claimRef || !claimSnap) throw new ScratchServiceError("Scratch claim required.", 409, "claim_missing");
+    if (currentReward.discountAed !== params.expectedRewardDiscountAed || currentReward.eligiblePackageIds.length && !currentReward.eligiblePackageIds.includes("all") && !currentReward.eligiblePackageIds.includes(params.packageId)) {
+      throw new ScratchServiceError("Scratch reward changed. Please refresh the booking.", 409, "reward_changed");
+    }
+    if (claimRef && claimSnap) {
+      if (!claimSnap.exists) {
+        throw new ScratchServiceError("Scratch coupon claim not found.", 404, "claim_not_found");
+      }
+      const currentClaim = normalizeScratchClaim(
+        claimSnap.id,
+        claimSnap.data()
+      );
+      if (!currentClaim || currentClaim.status !== "active" || currentClaim.visitorKey !== params.visitorKey || currentClaim.rewardId !== params.rewardId || currentClaim.uniqueCode !== params.couponCode) {
+        throw new ScratchServiceError(
+          "This scratch coupon has already been redeemed or expired.",
+          409,
+          "claim_not_active"
+        );
+      }
+      if (safeParseMs(currentClaim.expiresAt) <= nowMs) {
+        throw new ScratchServiceError(
+          "Your scratch coupon has expired.",
+          409,
+          "claim_expired"
+        );
+      }
+      tx.update(claimRef, {
+        status: "redeemed",
+        bookingReference: params.bookingReference,
+        redeemedAt: nowIso
+      });
+    }
+    const recordId = params.idempotencyKey || crypto.randomUUID();
+    const record = {
+      id: recordId,
+      claimId: params.claimId || null,
+      rewardId: currentReward.id,
+      rewardTitle: currentReward.title,
+      couponCode: params.couponCode || currentReward.couponCode,
+      bookingReference: params.bookingReference,
+      customerIdentifier: params.customerIdentifier,
+      customerEmail: params.customerEmail,
+      packageId: params.packageId,
+      travelDate: params.travelDate,
+      adults: Math.max(1, Math.floor(params.adults)),
+      children: Math.max(0, Math.floor(params.children || 0)),
+      originalAmountAed: params.originalAmountAed,
+      discountAmountAed: params.discountAmountAed,
+      finalAmountAed: params.finalAmountAed,
+      status: "applied",
+      redeemedAt: nowIso
+    };
+    tx.update(rewardRef, {
+      currentUses: currentReward.currentUses + 1,
+      updatedAt: nowIso
+    });
+    tx.set(redemptionsCol.doc(recordId), record, { merge: false });
+    tx.set(notifRef, {
+      id: notifRef.id,
+      type: "coupon",
+      title: `Coupon ${record.couponCode} redeemed`,
+      message: `Booking ${params.bookingReference} applied -AED ${record.discountAmountAed} (${currentReward.title}).`,
+      relatedId: params.bookingReference,
+      isRead: false,
+      createdAt: nowIso
+    });
+    return record;
+  };
+  return existingTransaction ? redeem(existingTransaction) : db.runTransaction(redeem);
+}
+async function getScratchAdminOverviewFromFirestore(db, defaultSettings, defaultRewards, maskIdentifier2) {
+  await ensureScratchDefaultsInFirestore(db, defaultSettings, defaultRewards);
+  const dubaiDate = getDubaiDateIso();
+  const [settingsSnap, rewardsSnap, redemptionsSnap, claimsTodaySnap] = await Promise.all([
+    db.collection("scratch_settings").doc("default").get(),
+    db.collection("scratch_rewards").get(),
+    db.collection("scratch_redemptions").limit(100).get(),
+    db.collection("scratch_claims").where("dubaiDate", "==", dubaiDate).get()
+  ]);
+  const settings = normalizeScratchSettings(
+    settingsSnap.exists ? settingsSnap.data() : null,
+    defaultSettings
+  );
+  const rewards = [];
+  for (const d of rewardsSnap.docs) {
+    const r = normalizeScratchReward(d.id, d.data());
+    if (r) rewards.push(r);
+  }
+  rewards.sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
+  const redemptions = redemptionsSnap.docs.map((d) => normalizeScratchRedemption(d.id, d.data())).sort((a, b) => safeParseMs(b.redeemedAt) - safeParseMs(a.redeemedAt)).map((r) => ({
+    ...r,
+    customerIdentifier: maskIdentifier2(r.customerIdentifier),
+    customerEmail: r.customerEmail ? maskIdentifier2(r.customerEmail) : null
+  }));
+  return {
+    settings,
+    rewards,
+    redemptions,
+    claimsCountToday: claimsTodaySnap.size,
+    dubaiDate
+  };
+}
+
 // src/server/firestore-store.ts
+import { createHash, randomUUID } from "node:crypto";
 var FirestorePersistenceError = class extends Error {
   constructor(message = "Unable to save changes to Cloud Firestore. Please try again.") {
     super(message);
@@ -3268,6 +4158,13 @@ function computeStoreFirestoreDiff(prev, next, deriveCustomers) {
       next.redemptions.map((r) => ({ id: sanitizeDocId(r.id), data: { ...r, id: sanitizeDocId(r.id) } }))
     )
   );
+  const mapTimer = (t) => ({
+    id: createHash("sha256").update(JSON.stringify([t.visitorKey, t.offerId, t.timerVersion])).digest("hex"),
+    data: t
+  });
+  push(diffCollectionDocs("visitor_offer_timers", prev.visitorTimers.map(mapTimer), next.visitorTimers.map(mapTimer)));
+  const mapEvent = (e) => ({ id: sanitizeDocId(e.id), data: e });
+  push(diffCollectionDocs("offer_analytics", prev.analyticsEvents.map(mapEvent), next.analyticsEvents.map(mapEvent)));
   push(
     diffCollectionDocs(
       "scratch_rewards",
@@ -3372,35 +4269,33 @@ function computeStoreFirestoreDiff(prev, next, deriveCustomers) {
   );
   return ops;
 }
-async function commitFirestoreOps(db, ops) {
-  if (ops.length === 0) return;
-  const writes = [];
-  let batch = db.batch();
-  let count = 0;
-  const commitBatchIfNeeded = async (force = false) => {
-    if (count === 0) return;
-    if (force || count >= 400) {
-      await batch.commit();
-      batch = db.batch();
-      count = 0;
-    }
-  };
-  for (const op of ops) {
-    for (const item of op.upserts) {
-      const ref = db.collection(op.path).doc(item.id);
-      batch.set(ref, item.data, { merge: false });
-      count += 1;
-      await commitBatchIfNeeded(false);
-    }
-    for (const delId of op.deletes) {
-      const ref = db.collection(op.path).doc(delId);
-      batch.delete(ref);
-      count += 1;
-      await commitBatchIfNeeded(false);
-    }
+async function readStoreRevision(db) {
+  const snap = await db.collection("server_state").doc("store").get();
+  return typeof snap.data()?.revision === "string" ? snap.data().revision : null;
+}
+var FirestoreStoreConflictError = class extends FirestorePersistenceError {
+  constructor() {
+    super("Data changed during this request. Please retry.");
+    this.statusCode = 409;
   }
-  await commitBatchIfNeeded(true);
-  void writes;
+};
+async function commitFirestoreOps(db, ops, expectedRevision, additionalWrites) {
+  if (ops.length === 0 && !additionalWrites) return expectedRevision;
+  const count = ops.reduce((n, op) => n + op.upserts.length + op.deletes.length, 0);
+  if (count > 450) throw new FirestorePersistenceError("Too many changes for one operation. Please use smaller batches.");
+  const ref = db.collection("server_state").doc("store");
+  const revision = randomUUID();
+  await db.runTransaction(async (tx) => {
+    const current = (await tx.get(ref)).data()?.revision ?? null;
+    if (current !== expectedRevision) throw new FirestoreStoreConflictError();
+    if (additionalWrites) await additionalWrites(tx);
+    for (const op of ops) {
+      for (const item of op.upserts) tx.set(db.collection(op.path).doc(item.id), removeUndefinedDeep(item.data), { merge: false });
+      for (const id of op.deletes) tx.delete(db.collection(op.path).doc(id));
+    }
+    tx.set(ref, { revision, updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+  });
+  return revision;
 }
 function isAlreadyExistsError(err) {
   if (!err || typeof err !== "object") return false;
@@ -3529,10 +4424,20 @@ async function ensureFirestoreDefaults(db, missing, defaults) {
     initializedCollections: Array.from(initializedCollections)
   };
 }
+function normalizeFirestoreValue(value) {
+  if (Array.isArray(value)) return value.map(normalizeFirestoreValue);
+  if (value && typeof value === "object") {
+    const item = value;
+    if (typeof item.toDate === "function") return item.toDate().toISOString();
+    if (value instanceof Date) return value.toISOString();
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeFirestoreValue(v)]));
+  }
+  return value;
+}
 async function hydrateStoreFromFirestore(db, defaults) {
   const fetchCollection = async (name) => {
     const snap = await db.collection(name).get();
-    return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+    return snap.docs.map((d) => ({ ...normalizeFirestoreValue(d.data()), id: d.id }));
   };
   const [
     connectionProbeSnap,
@@ -3554,7 +4459,9 @@ async function hydrateStoreFromFirestore(db, defaults) {
     reviewVerRows,
     convRows,
     notificationRows,
-    activityLogRows
+    activityLogRows,
+    analyticsRows,
+    visitorTimerRows
   ] = await Promise.all([
     db.collection("test").doc("connection").get(),
     db.collection("site_settings").doc("default").get(),
@@ -3575,7 +4482,9 @@ async function hydrateStoreFromFirestore(db, defaults) {
     fetchCollection("review_verifications"),
     fetchCollection("support_conversations"),
     fetchCollection("notifications"),
-    fetchCollection("admin_activity_logs")
+    fetchCollection("admin_activity_logs"),
+    fetchCollection("offer_analytics"),
+    fetchCollection("visitor_offer_timers")
   ]);
   const verById = /* @__PURE__ */ new Map();
   for (const v of reviewVerRows) {
@@ -3583,8 +4492,8 @@ async function hydrateStoreFromFirestore(db, defaults) {
   }
   const supportConversations = await Promise.all(
     convRows.map(async (c) => {
-      const msgSnap = await db.collection("support_conversations").doc(String(c.id)).collection("messages").orderBy("timestamp", "asc").get().catch(() => null);
-      const messages = msgSnap ? msgSnap.docs.map((d) => ({ ...d.data(), id: d.id })) : [];
+      const msgSnap = await db.collection("support_conversations").doc(String(c.id)).collection("messages").orderBy("timestamp", "asc").get();
+      const messages = msgSnap ? msgSnap.docs.map((d) => ({ ...normalizeFirestoreValue(d.data()), id: d.id })) : [];
       return {
         ...c,
         id: String(c.id),
@@ -3592,29 +4501,29 @@ async function hydrateStoreFromFirestore(db, defaults) {
       };
     })
   );
-  const siteData = siteSettingsSnap.exists ? siteSettingsSnap.data()?.data || defaults.siteSettings : defaults.siteSettings;
-  const promoData = promoSnap.exists ? promoSnap.data() : defaults.promotionSettings;
-  const scratchData = scratchSettingsSnap.exists ? scratchSettingsSnap.data() : defaults.scratchSettings;
+  const siteData = siteSettingsSnap.exists ? normalizeFirestoreValue(siteSettingsSnap.data())?.data || defaults.siteSettings : defaults.siteSettings;
+  const promoData = promoSnap.exists ? normalizeFirestoreValue(promoSnap.data()) : defaults.promotionSettings;
+  const scratchData = scratchSettingsSnap.exists ? normalizeFirestoreValue(scratchSettingsSnap.data()) : defaults.scratchSettings;
   const missingDefaults = {
     connectionProbe: !connectionProbeSnap.exists,
     siteSettings: !siteSettingsSnap.exists,
     promotionSettings: !promoSnap.exists,
     scratchSettings: !scratchSettingsSnap.exists,
-    offers: offerRows.length === 0,
-    scratchRewards: scratchRewardRows.length === 0,
-    gallery: galleryRows.length === 0
+    offers: !connectionProbeSnap.exists && offerRows.length === 0,
+    scratchRewards: !connectionProbeSnap.exists && scratchRewardRows.length === 0,
+    gallery: !connectionProbeSnap.exists && galleryRows.length === 0
   };
   return {
     state: {
-      offers: offerRows.length > 0 ? offerRows : defaults.offers,
+      offers: missingDefaults.offers ? defaults.offers : offerRows,
       redemptions: redemptionRows,
-      analyticsEvents: [],
+      analyticsEvents: analyticsRows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))),
       promotionSettings: {
         promoSectionEnabled: promoData.promoSectionEnabled !== false,
         featuredOfferId: promoData.featuredOfferId ?? null,
         updatedAt: promoData.updatedAt
       },
-      visitorTimers: [],
+      visitorTimers: visitorTimerRows.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt))),
       testimonials: testimonialRows,
       reviews: reviewRows.map((r) => {
         const priv = verById.get(String(r.id));
@@ -3632,7 +4541,7 @@ async function hydrateStoreFromFirestore(db, defaults) {
         soundEnabled: scratchData.soundEnabled !== false,
         updatedAt: scratchData.updatedAt
       },
-      scratchRewards: scratchRewardRows.length > 0 ? scratchRewardRows : defaults.scratchRewards,
+      scratchRewards: missingDefaults.scratchRewards ? defaults.scratchRewards : scratchRewardRows,
       scratchClaims: scratchClaimRows,
       scratchRedemptions: scratchRedemptionRows,
       bookings: bookingRows,
@@ -3641,67 +4550,12 @@ async function hydrateStoreFromFirestore(db, defaults) {
       siteSettings: siteData,
       notifications: notificationRows,
       paymentRecords: paymentRows,
-      galleryItems: galleryRows.length > 0 ? galleryRows : defaults.galleryItems,
+      galleryItems: missingDefaults.gallery ? defaults.galleryItems : galleryRows,
       activityLogs: activityLogRows,
       supportConversations
     },
     missingDefaults
   };
-}
-
-// src/lib/dubai-time.ts
-var DUBAI_TIMEZONE = "Asia/Dubai";
-function getDubaiDateIso(date = /* @__PURE__ */ new Date()) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: DUBAI_TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).formatToParts(date);
-  const year = parts.find((p) => p.type === "year")?.value ?? "2026";
-  const month = parts.find((p) => p.type === "month")?.value ?? "01";
-  const day = parts.find((p) => p.type === "day")?.value ?? "01";
-  return `${year}-${month}-${day}`;
-}
-function parseDubaiTimestampMs(value, boundary = "start") {
-  if (!value) return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const timeSuffix = boundary === "end" ? "23:59:59.999+04:00" : "00:00:00.000+04:00";
-    const ms2 = Date.parse(`${trimmed}T${timeSuffix}`);
-    return Number.isNaN(ms2) ? null : ms2;
-  }
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed)) {
-    const normalized = trimmed.length === 16 ? `${trimmed}:00` : trimmed;
-    const ms2 = Date.parse(`${normalized}+04:00`);
-    return Number.isNaN(ms2) ? null : ms2;
-  }
-  const ms = Date.parse(trimmed);
-  return Number.isNaN(ms) ? null : ms;
-}
-function getDubaiIsoWeekday(isoDate) {
-  const ms = parseDubaiTimestampMs(isoDate, "start");
-  if (ms === null) return 1;
-  const shifted = new Date(ms + 4 * 60 * 60 * 1e3);
-  const utcDay = shifted.getUTCDay();
-  return utcDay === 0 ? 7 : utcDay;
-}
-function durationToMs(value, unit) {
-  const numeric = Math.max(0, Number(value) || 0);
-  if (numeric <= 0) return 0;
-  switch (unit) {
-    case "seconds":
-      return numeric * 1e3;
-    case "minutes":
-      return numeric * 60 * 1e3;
-    case "hours":
-      return numeric * 60 * 60 * 1e3;
-    case "days":
-      return numeric * 24 * 60 * 60 * 1e3;
-    default:
-      return 0;
-  }
 }
 
 // src/utils/pricing-engine.ts
@@ -4259,7 +5113,7 @@ function getSessionSecret() {
     return envSecret;
   }
   if (!globalThis.__ddstAdminSessionSecret) {
-    globalThis.__ddstAdminSessionSecret = crypto.randomBytes(32).toString("hex");
+    globalThis.__ddstAdminSessionSecret = crypto2.randomBytes(32).toString("hex");
   }
   return globalThis.__ddstAdminSessionSecret;
 }
@@ -4267,11 +5121,13 @@ var storageMode = "local_fallback";
 var firestoreAdminInstance = null;
 var committedStore = null;
 var pendingStore = null;
-var inStoreLock = false;
+var mutationContext = new AsyncLocalStorage();
+var storeRevision = null;
+var lastRefreshMs = 0;
+var allowLocalStore = () => !process.env.VERCEL && process.env.NODE_ENV !== "production" && process.env.ALLOW_LOCAL_JSON_STORE === "true";
 var pendingBroadcast = false;
 var lastHydratedAt = null;
 var lastInitSummary = null;
-var initPromise = null;
 var storeQueue = Promise.resolve();
 var sseClients = /* @__PURE__ */ new Set();
 function emitOffersUpdatedEvent() {
@@ -4288,61 +5144,224 @@ data: ${JSON.stringify({ updatedAt: (/* @__PURE__ */ new Date()).toISOString() }
   }
 }
 function broadcastOffersUpdated() {
-  if (inStoreLock && storageMode === "firestore") {
+  if (mutationContext.getStore() && storageMode === "firestore") {
     pendingBroadcast = true;
     return;
   }
   emitOffersUpdatedEvent();
 }
-function withStoreLock(fn) {
-  const run = async () => {
-    inStoreLock = true;
-    const isRemote = storageMode === "firestore";
-    const prevSnapshot = isRemote && committedStore ? structuredClone(committedStore) : null;
-    pendingStore = null;
-    pendingBroadcast = false;
-    try {
-      const result = await fn();
-      if (storageMode === "firestore" && firestoreAdminInstance && pendingStore) {
-        const ops = computeStoreFirestoreDiff(
-          prevSnapshot,
-          pendingStore,
-          aggregateCustomersFromBookings
-        );
-        try {
-          await commitFirestoreOps(firestoreAdminInstance, ops);
-        } catch (err) {
-          committedStore = prevSnapshot;
-          pendingStore = null;
-          pendingBroadcast = false;
-          const code = typeof err === "object" && err !== null && "code" in err ? String(err.code || "") : "commit_failed";
-          console.error(
-            `[FirestorePersistError] code=${code} collections=${ops.length} (state rolled back; client notified)`
-          );
-          throw new FirestorePersistenceError();
+function safeDeepClone(value) {
+  try {
+    return structuredClone(value);
+  } catch {
+    return JSON.parse(
+      JSON.stringify(value, (_k, v) => {
+        if (v && typeof v === "object" && typeof v.toDate === "function") {
+          try {
+            return v.toDate().toISOString();
+          } catch {
+            return null;
+          }
         }
-        committedStore = pendingStore;
-        pendingStore = null;
-      }
-      if (pendingBroadcast) {
-        pendingBroadcast = false;
-        emitOffersUpdatedEvent();
-      }
-      return result;
-    } catch (err) {
-      if (isRemote && prevSnapshot) {
-        committedStore = prevSnapshot;
-      }
-      pendingStore = null;
-      pendingBroadcast = false;
-      throw err;
-    } finally {
-      inStoreLock = false;
+        if (typeof v === "bigint") return Number(v);
+        return v;
+      })
+    );
+  }
+}
+function safeGetBody(req) {
+  const raw = req.body;
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
     }
-  };
-  const next = storeQueue.then(run, run);
+  }
+  return typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
+function requireScratchFirestoreDb() {
+  const db = getFirebaseAdminFirestore();
+  if (!db) {
+    const diag = getFirebaseAdminDiagnostics();
+    console.error(
+      `[ScratchAPI] Firestore unavailable code=${diag.lastErrorCode || "unknown"} source=${diag.credentialSource} db=${diag.databaseId} projectIdConfigured=${diag.projectIdConfigured}`
+    );
+    throw new ScratchServiceError(
+      "Scratch reward service is temporarily unavailable because Cloud Firestore is not connected. Please verify Firebase Admin environment variables and redeploy.",
+      503,
+      diag.lastErrorCode || "firestore_unavailable"
+    );
+  }
+  return db;
+}
+function logScratchApiError(req, endpoint, err) {
+  const requestId = String(req.headers["x-vercel-id"] || "").trim() || `scr_${crypto2.randomBytes(6).toString("hex")}`;
+  const errObj = err;
+  const diag = getFirebaseAdminDiagnostics();
+  console.error(
+    JSON.stringify({
+      tag: "ScratchAPIError",
+      requestId,
+      endpoint,
+      method: req.method,
+      statusCode: resolveErrorHttpStatus(err, 500),
+      errorName: errObj?.name || typeof err,
+      errorCode: errObj?.code ?? null,
+      errorMessage: String(errObj?.message || err || "unknown").slice(0, 500),
+      firestoreReady: diag.firestoreReady,
+      credentialSource: diag.credentialSource,
+      projectIdConfigured: diag.projectIdConfigured,
+      databaseId: diag.databaseId,
+      firebaseErrorCode: diag.lastErrorCode
+    })
+  );
+  return requestId;
+}
+function classifyFirestoreErrorForScratch(err) {
+  const errObj = err;
+  if (!errObj) return null;
+  const rawCode = errObj.code;
+  const numericCode = typeof rawCode === "number" ? rawCode : typeof rawCode === "string" && /^\d+$/.test(rawCode.trim()) ? Number(rawCode.trim()) : null;
+  const stringCode = typeof rawCode === "string" ? rawCode.trim().toUpperCase() : "";
+  const msg = String(errObj.message || "");
+  if (numericCode === 5 || stringCode === "NOT_FOUND" || /\b5 NOT_FOUND\b/i.test(msg)) {
+    return {
+      status: 503,
+      code: "firestore_database_not_found",
+      message: "Configured Cloud Firestore database was not found. Please verify FIREBASE_DATABASE_ID matches your Firebase project and that Firestore is enabled."
+    };
+  }
+  if (numericCode === 7 || stringCode === "PERMISSION_DENIED" || /\b7 PERMISSION_DENIED\b/i.test(msg)) {
+    return {
+      status: 503,
+      code: "firestore_permission_denied",
+      message: "Firebase Admin service account does not have permission to access Cloud Firestore. Check IAM roles and Firestore API enablement."
+    };
+  }
+  if (numericCode === 16 || stringCode === "UNAUTHENTICATED" || /\b16 UNAUTHENTICATED\b/i.test(msg) || /invalid[_\s-]?grant|decoder routines|ERR_OSSL_/i.test(msg)) {
+    return {
+      status: 503,
+      code: "firestore_unauthenticated",
+      message: "Firebase Admin credentials were rejected or invalid. Please regenerate and update FIREBASE_SERVICE_ACCOUNT_JSON (or private key) in environment variables."
+    };
+  }
+  if (numericCode === 9 || stringCode === "FAILED_PRECONDITION" || /\b9 FAILED_PRECONDITION\b/i.test(msg)) {
+    return {
+      status: 503,
+      code: "firestore_failed_precondition",
+      message: "Cloud Firestore precondition failed. Verify Firestore is in Native mode and required indexes are ready."
+    };
+  }
+  if (numericCode === 8 || stringCode === "RESOURCE_EXHAUSTED") {
+    return {
+      status: 429,
+      code: "firestore_quota_exceeded",
+      message: "Cloud Firestore quota temporarily exceeded. Please try again shortly."
+    };
+  }
+  if (numericCode === 14 || stringCode === "UNAVAILABLE") {
+    return {
+      status: 503,
+      code: "firestore_unavailable",
+      message: "Cloud Firestore is temporarily unavailable. Please try again."
+    };
+  }
+  if (numericCode === 4 || stringCode === "DEADLINE_EXCEEDED") {
+    return {
+      status: 504,
+      code: "firestore_timeout",
+      message: "Cloud Firestore request timed out. Please try again."
+    };
+  }
+  if (numericCode === 10 || stringCode === "ABORTED") {
+    return {
+      status: 409,
+      code: "firestore_transaction_aborted",
+      message: "Scratch reward request conflicted with another update. Please try again."
+    };
+  }
+  if (numericCode === 6 || stringCode === "ALREADY_EXISTS") {
+    return {
+      status: 409,
+      code: "firestore_already_exists",
+      message: "A conflicting scratch reward record already exists. Please retry."
+    };
+  }
+  if (numericCode === 3 || stringCode === "INVALID_ARGUMENT") {
+    return {
+      status: 400,
+      code: "firestore_invalid_argument",
+      message: "Invalid Cloud Firestore query or data format."
+    };
+  }
+  return null;
+}
+function sendScratchJsonError(res, req, endpoint, err, fallbackStatus) {
+  const requestId = logScratchApiError(req, endpoint, err);
+  const isScratchErr = err instanceof ScratchServiceError;
+  const firestoreClassified = isScratchErr ? null : classifyFirestoreErrorForScratch(err);
+  const status = isScratchErr ? err.statusCode : firestoreClassified ? firestoreClassified.status : resolveErrorHttpStatus(err, fallbackStatus);
+  const code = isScratchErr ? err.code : firestoreClassified ? firestoreClassified.code : typeof err?.code === "string" ? String(err.code) : "scratch_request_failed";
+  const message = isScratchErr ? err.message : firestoreClassified ? firestoreClassified.message : sanitizeServerErrorMessage(err, "Unable to process scratch reward request. Please try again.");
+  if (!res.headersSent) {
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.status(status).json({
+      error: message,
+      code,
+      requestId
+    });
+  }
+}
+function enqueueStore(fn) {
+  const next = storeQueue.then(fn, fn);
   storeQueue = next.catch(() => void 0);
   return next;
+}
+function withStoreLock(fn, additionalWrites) {
+  return enqueueStore(async () => {
+    await refreshStore();
+    return mutationContext.run(true, async () => {
+      const previous = committedStore;
+      pendingStore = null;
+      pendingBroadcast = false;
+      try {
+        const result = await fn();
+        if (storageMode === "firestore" && firestoreAdminInstance && pendingStore && previous) {
+          const ops = computeStoreFirestoreDiff(
+            previous,
+            pendingStore,
+            aggregateCustomersFromBookings
+          );
+          try {
+            storeRevision = await commitFirestoreOps(
+              firestoreAdminInstance,
+              ops,
+              storeRevision,
+              additionalWrites ? (tx) => additionalWrites(tx, result) : void 0
+            );
+          } catch (err) {
+            if (err instanceof ScratchServiceError || err instanceof FirestorePersistenceError) throw err;
+            console.error("[FirestorePersistError]", err?.code || "unavailable");
+            throw new FirestorePersistenceError("Database could not save this request. Please try again.");
+          }
+          committedStore = pendingStore;
+          if (additionalWrites) lastRefreshMs = 0;
+        }
+        if (pendingBroadcast) emitOffersUpdatedEvent();
+        return result;
+      } catch (err) {
+        committedStore = previous;
+        lastRefreshMs = 0;
+        throw err;
+      } finally {
+        pendingStore = null;
+        pendingBroadcast = false;
+      }
+    });
+  });
 }
 function mapLegacyOfferToDynamic(o, index) {
   const packageId = o.packageId || "all";
@@ -4570,95 +5589,65 @@ function readLocalFallbackFile() {
     return buildDefaultStore();
   }
 }
-async function initializePersistenceStore(forceRefresh = false) {
-  if (!forceRefresh && initPromise) {
-    return initPromise;
-  }
-  initPromise = (async () => {
-    const db = getFirebaseAdminFirestore();
-    if (db) {
-      const defaults = buildDefaultStore();
-      try {
-        const { state: hydrated, missingDefaults } = await hydrateStoreFromFirestore(
-          db,
-          defaults
-        );
-        try {
-          const initRes = await ensureFirestoreDefaults(
-            db,
-            missingDefaults,
-            defaults
-          );
-          if (initRes.createdCount > 0) {
-            lastInitSummary = {
-              initializedAt: (/* @__PURE__ */ new Date()).toISOString(),
-              createdCount: initRes.createdCount,
-              initializedCollections: initRes.initializedCollections
-            };
-            console.log(
-              `[Persistence] Idempotently initialized ${initRes.createdCount} missing default Firestore doc(s) across: ${initRes.initializedCollections.join(", ")}.`
-            );
-          }
-        } catch (initErr) {
-          console.warn(
-            "[Persistence] Non-fatal warning while creating missing default Firestore docs:",
-            initErr instanceof Error ? initErr.message : "unknown"
-          );
-        }
-        firestoreAdminInstance = db;
-        storageMode = "firestore";
-        committedStore = {
-          ...hydrated,
-          adminCredential: null
-        };
-        pendingStore = null;
-        lastHydratedAt = (/* @__PURE__ */ new Date()).toISOString();
-        console.log(
-          `[Persistence] Cloud Firestore is active as primary server database (offers=${committedStore.offers.length}, bookings=${committedStore.bookings.length}, reviews=${committedStore.reviews.length}, inquiries=${committedStore.supportInquiries.length}, chats=${committedStore.supportConversations.length}).`
-        );
-        return { storageMode, lastHydratedAt };
-      } catch (err) {
-        const code = typeof err === "object" && err !== null && "code" in err ? String(err.code || "") : "hydrate_failed";
-        console.error(
-          `[Persistence] Failed to initialize Firestore server store (code=${code}); keeping local fallback active and will retry.`
-        );
-        firestoreAdminInstance = null;
-        storageMode = "local_fallback";
-        committedStore = null;
-        pendingStore = null;
-        lastHydratedAt = null;
-        readLocalFallbackFile();
-        initPromise = null;
-        return { storageMode, lastHydratedAt };
-      }
-    }
-    firestoreAdminInstance = null;
+async function refreshStore(forceRefresh = false) {
+  const db = getFirebaseAdminFirestore();
+  if (!db && allowLocalStore()) {
     storageMode = "local_fallback";
+    firestoreAdminInstance = null;
     committedStore = null;
-    pendingStore = null;
-    lastHydratedAt = null;
-    console.warn(
-      "[Persistence] Server API running in local JSON fallback mode (add FIREBASE_SERVICE_ACCOUNT_JSON to enable direct server-side Firestore sync)."
-    );
     readLocalFallbackFile();
-    return { storageMode, lastHydratedAt };
-  })();
-  return initPromise;
+    return { storageMode, lastHydratedAt: null };
+  }
+  if (!db) throw new FirestorePersistenceError("Database is temporarily unavailable. Please try again.");
+  try {
+    const current = await readStoreRevision(db);
+    if (!forceRefresh && committedStore && firestoreAdminInstance === db && current === storeRevision && Date.now() - lastRefreshMs < 3e4) {
+      return { storageMode, lastHydratedAt };
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = await readStoreRevision(db);
+      const defaults = buildDefaultStore();
+      const { state, missingDefaults } = await hydrateStoreFromFirestore(db, defaults);
+      const after = await readStoreRevision(db);
+      if (before !== after) continue;
+      const initRes = await ensureFirestoreDefaults(db, missingDefaults, defaults);
+      if (initRes.createdCount) {
+        lastInitSummary = { initializedAt: (/* @__PURE__ */ new Date()).toISOString(), ...initRes };
+      }
+      firestoreAdminInstance = db;
+      storageMode = "firestore";
+      committedStore = { ...state, adminCredential: null };
+      storeRevision = after;
+      lastRefreshMs = Date.now();
+      lastHydratedAt = (/* @__PURE__ */ new Date()).toISOString();
+      return { storageMode, lastHydratedAt };
+    }
+    throw new FirestoreStoreConflictError();
+  } catch (err) {
+    lastRefreshMs = 0;
+    console.error("[Persistence] Firestore refresh failed:", err?.code || "unavailable");
+    if (err instanceof FirestorePersistenceError) throw err;
+    throw new FirestorePersistenceError("Database is temporarily unavailable. Please try again.");
+  }
+}
+function initializePersistenceStore(forceRefresh = false) {
+  return enqueueStore(() => refreshStore(forceRefresh));
 }
 function readLocalStore() {
   if (storageMode === "firestore" && committedStore) {
-    const source = inStoreLock && pendingStore ? pendingStore : committedStore;
-    return structuredClone(source);
+    return safeDeepClone(mutationContext.getStore() && pendingStore ? pendingStore : committedStore);
   }
-  return readLocalFallbackFile();
+  if (allowLocalStore()) return readLocalFallbackFile();
+  throw new FirestorePersistenceError("Database is temporarily unavailable. Please try again.");
 }
 function writeLocalStore(store) {
-  if (storageMode === "firestore") {
-    pendingStore = structuredClone(store);
+  if (storageMode === "firestore" && mutationContext.getStore()) {
+    pendingStore = safeDeepClone(store);
     return;
   }
+  if (!allowLocalStore()) throw new FirestorePersistenceError("Database is temporarily unavailable. Please try again.");
   fs.mkdirSync(path.dirname(STORE_FILE), { recursive: true });
-  const tmpFile = `${STORE_FILE}.${crypto.randomUUID()}.tmp`;
+  const tmpFile = `${STORE_FILE}.${crypto2.randomUUID()}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), "utf-8");
   fs.renameSync(tmpFile, STORE_FILE);
 }
@@ -4820,8 +5809,8 @@ function validateOfferPayload(raw, existing) {
   const targetPackageId = typeof raw.packageId === "string" && raw.packageId.trim() ? raw.packageId.trim() : allowedPackageIds.length === 1 ? allowedPackageIds[0] : "all";
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const baseOffer = {
-    id: existing?.id || `offer-${crypto.randomBytes(5).toString("hex")}`,
-    slug: existing?.slug || `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}-${crypto.randomBytes(2).toString("hex")}`,
+    id: existing?.id || `offer-${crypto2.randomBytes(5).toString("hex")}`,
+    slug: existing?.slug || `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}-${crypto2.randomBytes(2).toString("hex")}`,
     badge,
     title,
     subtitle,
@@ -4902,10 +5891,11 @@ function sanitizeVisitorKey(raw) {
 }
 function resolveVisitorKey(req, res, explicit) {
   const cookies = parseCookies(req.headers.cookie);
+  const body = safeGetBody(req);
   const cookieKey = sanitizeVisitorKey(cookies["ddst_vid"]);
-  const explicitKey = sanitizeVisitorKey(explicit ?? req.body?.visitorKey ?? req.query?.visitorKey);
-  const chosen = cookieKey || explicitKey || `v_${crypto.randomBytes(16).toString("hex")}`;
-  if (res && cookieKey !== chosen) {
+  const explicitKey = sanitizeVisitorKey(explicit ?? body.visitorKey ?? req.query?.visitorKey);
+  const chosen = cookieKey || explicitKey || `v_${crypto2.randomBytes(16).toString("hex")}`;
+  if (res && !res.headersSent && cookieKey !== chosen) {
     const secureSuffix = isSecureRequest(req) ? "; Secure" : "";
     res.setHeader(
       "Set-Cookie",
@@ -5051,7 +6041,7 @@ function validateTestimonialPayload(raw, existing) {
   const isPublished = typeof raw.isPublished === "boolean" ? raw.isPublished : existing?.isPublished ?? true;
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   return {
-    id: existing?.id || `tm-${crypto.randomBytes(5).toString("hex")}`,
+    id: existing?.id || `tm-${crypto2.randomBytes(5).toString("hex")}`,
     customerName,
     customerLocation,
     packageId,
@@ -5191,78 +6181,42 @@ async function deleteOfferRecord(offerId) {
     broadcastOffersUpdated();
   });
 }
-async function getScratchSettings() {
-  const store = readLocalStore();
-  return store.scratchSettings || defaultScratchSettings();
-}
-async function updateScratchSettings(payload, adminUserId) {
-  const current = await getScratchSettings();
-  const next = {
-    isEnabled: typeof payload.isEnabled === "boolean" ? payload.isEnabled : current.isEnabled,
-    popupDelaySeconds: Math.min(
-      60,
-      Math.max(
-        0,
-        Math.round(
-          payload.popupDelaySeconds !== void 0 ? Number(payload.popupDelaySeconds) : current.popupDelaySeconds
-        )
-      )
-    ),
-    expiryMinutes: Math.min(
-      1440,
-      Math.max(
-        1,
-        Math.round(
-          payload.expiryMinutes !== void 0 ? Number(payload.expiryMinutes) : current.expiryMinutes
-        )
-      )
-    ),
-    dailyScratchLimit: Math.min(
-      20,
-      Math.max(
-        1,
-        Math.round(
-          payload.dailyScratchLimit !== void 0 ? Number(payload.dailyScratchLimit) : current.dailyScratchLimit
-        )
-      )
-    ),
-    soundEnabled: typeof payload.soundEnabled === "boolean" ? payload.soundEnabled : current.soundEnabled,
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    store.scratchSettings = next;
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-    return next;
-  });
-}
-async function getScratchRewardsAdmin() {
-  const store = readLocalStore();
-  return [...store.scratchRewards].sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100));
+async function updateScratchSettings(payload, _adminUserId) {
+  const db = requireScratchFirestoreDb();
+  const next = await updateScratchSettingsInFirestore(
+    db,
+    payload,
+    defaultScratchSettings(),
+    defaultScratchRewards()
+  );
+  broadcastOffersUpdated();
+  return next;
 }
 function validateScratchRewardPayload(raw, existing) {
   const title = typeof raw.title === "string" ? raw.title.trim() : existing?.title || "";
   if (title.length < 2 || title.length > 120) {
-    throw new Error("Reward title must be between 2 and 120 characters.");
+    throw new ScratchServiceError("Reward title must be between 2 and 120 characters.", 400, "invalid_title");
   }
   const badge = typeof raw.badge === "string" && raw.badge.trim() ? raw.badge.trim().slice(0, 60) : existing?.badge || "Desert Reward";
   const couponCode = (typeof raw.couponCode === "string" ? raw.couponCode : existing?.couponCode || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
   if (couponCode.length < 3 || couponCode.length > 32) {
-    throw new Error("Coupon code must be 3 to 32 alphanumeric characters.");
+    throw new ScratchServiceError("Coupon code must be 3 to 32 alphanumeric characters.", 400, "invalid_coupon_code");
   }
   const discountAed = Math.round(Number(raw.discountAed ?? existing?.discountAed ?? 0));
   if (!Number.isFinite(discountAed) || discountAed < 1 || discountAed > 5e3) {
-    throw new Error("Fixed AED discount must be between 1 and 5000.");
+    throw new ScratchServiceError("Fixed AED discount must be between 1 and 5000.", 400, "invalid_discount");
   }
-  const weight = Math.min(1e3, Math.max(1, Math.round(Number(raw.weight ?? existing?.weight ?? 25))));
+  const rawWeight = Number(raw.weight ?? existing?.weight ?? 25);
+  const weight = Number.isFinite(rawWeight) ? Math.min(1e3, Math.max(1, Math.round(rawWeight))) : 25;
   const eligiblePackageIds = Array.isArray(raw.eligiblePackageIds) ? raw.eligiblePackageIds.map(String).filter(Boolean) : existing?.eligiblePackageIds || [];
   const isActive = typeof raw.isActive === "boolean" ? raw.isActive : existing?.isActive ?? true;
-  const maxTotalUses = raw.maxTotalUses === "" || raw.maxTotalUses === null || raw.maxTotalUses === void 0 ? null : Math.max(1, Math.round(Number(raw.maxTotalUses)));
-  const sortOrder = Math.max(0, Math.round(Number(raw.sortOrder ?? existing?.sortOrder ?? 100)));
+  const rawMaxUses = Number(raw.maxTotalUses);
+  const maxTotalUses = raw.maxTotalUses === "" || raw.maxTotalUses === null || raw.maxTotalUses === void 0 || !Number.isFinite(rawMaxUses) ? null : Math.max(1, Math.round(rawMaxUses));
+  const rawSort = Number(raw.sortOrder ?? existing?.sortOrder ?? 100);
+  const sortOrder = Number.isFinite(rawSort) ? Math.max(0, Math.round(rawSort)) : 100;
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   return {
-    id: existing?.id || `scr-${crypto.randomBytes(4).toString("hex")}`,
+    id: existing?.id || `scr-${crypto2.randomBytes(4).toString("hex")}`,
     title,
     badge,
     couponCode,
@@ -5277,275 +6231,93 @@ function validateScratchRewardPayload(raw, existing) {
     updatedAt: nowIso
   };
 }
-async function upsertScratchReward(payload, existingId, adminUserId) {
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    const existing = existingId ? store.scratchRewards.find((r) => r.id === existingId) : void 0;
-    if (existingId && !existing) throw new Error("Scratch reward not found.");
-    const validated = validateScratchRewardPayload(payload, existing);
-    const collision = store.scratchRewards.find(
-      (r) => r.id !== validated.id && r.couponCode.toUpperCase() === validated.couponCode
-    );
-    if (collision) {
-      throw new Error(`Coupon code "${validated.couponCode}" is already used by "${collision.title}".`);
+async function upsertScratchReward(payload, existingId, _adminUserId) {
+  const db = requireScratchFirestoreDb();
+  let existing;
+  if (existingId) {
+    const all = await getScratchRewardsFromFirestore(db, defaultScratchSettings(), defaultScratchRewards());
+    existing = all.find((r) => r.id === existingId);
+    if (!existing) {
+      throw new ScratchServiceError("Scratch reward not found.", 404, "reward_not_found");
     }
-    if (existing) {
-      store.scratchRewards = store.scratchRewards.map(
-        (r) => r.id === validated.id ? validated : r
-      );
-    } else {
-      store.scratchRewards.push(validated);
-    }
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-    return validated;
-  });
+  }
+  const validated = validateScratchRewardPayload(payload, existing);
+  const saved = await upsertScratchRewardInFirestore(db, validated, existingId);
+  broadcastOffersUpdated();
+  return saved;
 }
 async function deleteScratchReward(rewardId) {
-  await withStoreLock(async () => {
-    const store = readLocalStore();
-    const hasRedemptions = store.scratchRedemptions.some((r) => r.rewardId === rewardId);
-    if (hasRedemptions) {
-      store.scratchRewards = store.scratchRewards.map(
-        (r) => r.id === rewardId ? { ...r, isActive: false, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : r
-      );
-    } else {
-      store.scratchRewards = store.scratchRewards.filter((r) => r.id !== rewardId);
-    }
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-  });
+  const db = requireScratchFirestoreDb();
+  await deleteScratchRewardInFirestore(db, rewardId);
+  broadcastOffersUpdated();
 }
 async function getScratchPublicState(visitorKey) {
+  const db = requireScratchFirestoreDb();
   const cleanKey = sanitizeVisitorKey(visitorKey) || "server_anonymous";
-  const dubaiDate = getDubaiDateIso();
-  const nowMs = Date.now();
-  const settings = await getScratchSettings();
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    let mutated = false;
-    for (const c of store.scratchClaims) {
-      if (c.status === "active" && Date.parse(c.expiresAt) <= nowMs) {
-        c.status = "expired";
-        mutated = true;
-      }
-    }
-    if (mutated) {
-      writeLocalStore(store);
-    }
-    const activeClaim = store.scratchClaims.find(
-      (c) => c.visitorKey === cleanKey && c.status === "active" && Date.parse(c.expiresAt) > nowMs
-    ) || null;
-    const scratchesToday = store.scratchClaims.filter(
-      (c) => c.visitorKey === cleanKey && c.dubaiDate === dubaiDate
-    ).length;
-    const remainingScratchesToday = Math.max(0, settings.dailyScratchLimit - scratchesToday);
-    const hasActiveReward = store.scratchRewards.some(
-      (r) => r.isActive && (r.maxTotalUses === null || r.currentUses < r.maxTotalUses)
-    );
-    return {
-      settings,
-      activeClaim,
-      scratchesToday,
-      remainingScratchesToday,
-      canScratch: Boolean(
-        settings.isEnabled && !activeClaim && remainingScratchesToday > 0 && hasActiveReward
-      ),
-      serverNowMs: nowMs,
-      dubaiDate
-    };
-  });
+  return getScratchPublicStateFromFirestore(
+    db,
+    cleanKey,
+    defaultScratchSettings(),
+    defaultScratchRewards()
+  );
 }
 async function revealScratchReward(visitorKey) {
+  const db = requireScratchFirestoreDb();
   const cleanKey = sanitizeVisitorKey(visitorKey);
   if (!cleanKey) {
-    throw new Error("Valid visitor session is required to reveal a scratch reward.");
+    throw new ScratchServiceError(
+      "Valid visitor session is required to reveal a scratch reward.",
+      400,
+      "invalid_visitor_key"
+    );
   }
-  await withStoreLock(async () => {
-    const store = readLocalStore();
-    const settings = store.scratchSettings || defaultScratchSettings();
-    if (!settings.isEnabled) {
-      throw new Error("Scratch & Win rewards are currently paused.");
-    }
-    const nowMs = Date.now();
-    const dubaiDate = getDubaiDateIso(new Date(nowMs));
-    for (const c of store.scratchClaims) {
-      if (c.status === "active" && Date.parse(c.expiresAt) <= nowMs) {
-        c.status = "expired";
-      }
-    }
-    const existingActive = store.scratchClaims.find(
-      (c) => c.visitorKey === cleanKey && c.status === "active" && Date.parse(c.expiresAt) > nowMs
-    );
-    if (existingActive) {
-      writeLocalStore(store);
-      return;
-    }
-    const scratchesToday = store.scratchClaims.filter(
-      (c) => c.visitorKey === cleanKey && c.dubaiDate === dubaiDate
-    ).length;
-    if (scratchesToday >= settings.dailyScratchLimit) {
-      throw new Error(
-        `Daily scratch limit (${settings.dailyScratchLimit}) reached for today. Come back tomorrow!`
-      );
-    }
-    const pool = store.scratchRewards.filter(
-      (r) => r.isActive && (r.maxTotalUses === null || r.currentUses < r.maxTotalUses)
-    );
-    if (pool.length === 0) {
-      throw new Error("No active scratch rewards are available right now.");
-    }
-    const totalWeight = pool.reduce((sum, r) => sum + Math.max(1, r.weight), 0);
-    let pick = crypto.randomInt(1, totalWeight + 1);
-    let chosen = pool[0];
-    for (const candidate of pool) {
-      pick -= Math.max(1, candidate.weight);
-      if (pick <= 0) {
-        chosen = candidate;
-        break;
-      }
-    }
-    const uniqueSuffix = crypto.randomBytes(2).toString("hex").toUpperCase();
-    const uniqueCode = `${chosen.couponCode.toUpperCase()}-${uniqueSuffix}`;
-    const revealedAt = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + settings.expiryMinutes * 6e4).toISOString();
-    const newClaim = {
-      id: crypto.randomUUID(),
-      visitorKey: cleanKey,
-      rewardId: chosen.id,
-      title: chosen.title,
-      badge: chosen.badge,
-      baseCouponCode: chosen.couponCode.toUpperCase(),
-      uniqueCode,
-      discountAed: chosen.discountAed,
-      eligiblePackageIds: [...chosen.eligiblePackageIds],
-      dubaiDate,
-      revealedAt,
-      expiresAt,
-      status: "active",
-      bookingReference: null,
-      redeemedAt: null
-    };
-    store.scratchClaims.unshift(newClaim);
-    if (store.scratchClaims.length > 5e3) {
-      store.scratchClaims = store.scratchClaims.slice(0, 5e3);
-    }
-    writeLocalStore(store);
-  });
-  return getScratchPublicState(cleanKey);
+  return revealScratchRewardInFirestore(
+    db,
+    cleanKey,
+    defaultScratchSettings(),
+    defaultScratchRewards()
+  );
 }
 async function resolveScratchCouponMatch(cleanCoupon, visitorKey) {
   if (!cleanCoupon) {
     return { offer: null, claim: null, reward: null, errorReason: null };
   }
-  const nowMs = Date.now();
-  const store = readLocalStore();
-  const claimByUnique = store.scratchClaims.find(
-    (c) => c.uniqueCode.toUpperCase() === cleanCoupon
-  );
-  if (claimByUnique) {
-    if (claimByUnique.status === "redeemed") {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward: null,
-        errorReason: "This scratch coupon has already been redeemed."
-      };
-    }
-    if (claimByUnique.status === "expired" || Date.parse(claimByUnique.expiresAt) <= nowMs) {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward: null,
-        errorReason: "Your 10-minute scratch coupon has expired and can no longer be applied."
-      };
-    }
-    const reward2 = store.scratchRewards.find((r) => r.id === claimByUnique.rewardId) || null;
-    if (!reward2 || !reward2.isActive) {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward: reward2,
-        errorReason: "This scratch coupon is currently disabled by the operator."
-      };
-    }
-    if (reward2.maxTotalUses !== null && reward2.currentUses >= reward2.maxTotalUses) {
-      return {
-        offer: null,
-        claim: claimByUnique,
-        reward: reward2,
-        errorReason: "This scratch coupon has reached its maximum total redemptions."
-      };
-    }
+  const db = getFirebaseAdminFirestore();
+  if (!db) {
+    return { offer: null, claim: null, reward: null, errorReason: null };
+  }
+  const found = await findScratchCouponInFirestore(db, cleanCoupon, visitorKey);
+  if (found.errorReason || !found.reward) {
     return {
-      offer: buildOfferFromScratchData({
-        id: reward2.id,
-        title: reward2.title,
-        badge: reward2.badge,
-        couponCode: claimByUnique.uniqueCode,
-        discountAed: reward2.discountAed,
-        eligiblePackageIds: reward2.eligiblePackageIds,
-        expiresAt: claimByUnique.expiresAt
-      }),
-      claim: claimByUnique,
-      reward: reward2,
-      errorReason: null
+      offer: null,
+      claim: found.claim,
+      reward: found.reward,
+      errorReason: found.errorReason
     };
   }
-  const reward = store.scratchRewards.find((r) => r.couponCode.toUpperCase() === cleanCoupon);
-  if (reward) {
-    if (!reward.isActive) {
-      return {
-        offer: null,
-        claim: null,
-        reward,
-        errorReason: `Coupon "${cleanCoupon}" is currently inactive.`
-      };
-    }
-    if (reward.maxTotalUses !== null && reward.currentUses >= reward.maxTotalUses) {
-      return {
-        offer: null,
-        claim: null,
-        reward,
-        errorReason: `Coupon "${cleanCoupon}" has reached its redemption cap.`
-      };
-    }
-    const activeClaim = visitorKey ? store.scratchClaims.find(
-      (c) => c.visitorKey === visitorKey && c.rewardId === reward.id && c.status === "active" && Date.parse(c.expiresAt) > nowMs
-    ) || null : null;
-    return {
-      offer: buildOfferFromScratchData({
-        id: reward.id,
-        title: reward.title,
-        badge: reward.badge,
-        couponCode: reward.couponCode,
-        discountAed: reward.discountAed,
-        eligiblePackageIds: reward.eligiblePackageIds,
-        expiresAt: activeClaim?.expiresAt || null
-      }),
-      claim: activeClaim,
-      reward,
-      errorReason: null
-    };
-  }
-  return { offer: null, claim: null, reward: null, errorReason: null };
+  return {
+    offer: buildOfferFromScratchData({
+      id: found.reward.id,
+      title: found.reward.title,
+      badge: found.reward.badge,
+      couponCode: found.claim?.uniqueCode || found.reward.couponCode,
+      discountAed: found.reward.discountAed,
+      eligiblePackageIds: found.reward.eligiblePackageIds,
+      expiresAt: found.claim?.expiresAt || null
+    }),
+    claim: found.claim,
+    reward: found.reward,
+    errorReason: null
+  };
 }
 async function getScratchAdminOverview() {
-  const settings = await getScratchSettings();
-  const rewards = await getScratchRewardsAdmin();
-  const dubaiDate = getDubaiDateIso();
-  const store = readLocalStore();
-  return {
-    settings,
-    rewards,
-    redemptions: store.scratchRedemptions.slice(0, 100).map((r) => ({
-      ...r,
-      customerIdentifier: maskIdentifier(r.customerIdentifier),
-      customerEmail: r.customerEmail ? maskIdentifier(r.customerEmail) : null
-    })),
-    claimsCountToday: store.scratchClaims.filter((c) => c.dubaiDate === dubaiDate).length,
-    dubaiDate
-  };
+  const db = requireScratchFirestoreDb();
+  return getScratchAdminOverviewFromFirestore(
+    db,
+    defaultScratchSettings(),
+    defaultScratchRewards(),
+    maskIdentifier
+  );
 }
 async function validateOfferSelection(params) {
   const effectivePackages = await getEffectivePackages();
@@ -5685,199 +6457,36 @@ async function validateOfferSelection(params) {
     candidateOffers
   };
 }
-async function redeemOfferServerSide(params) {
-  const bookingRef = params.bookingReference.trim();
-  const customerId = params.customerIdentifier.trim().toLowerCase();
-  if (bookingRef.length < 4) {
-    throw new Error("Valid booking reference is required.");
+function applyBookingOffer(store, offerId, booking, baselineAmountAed, visitorExpiries) {
+  const index = store.offers.findIndex((item) => item.id === offerId);
+  if (index < 0) throw new Error("Offer not found.");
+  const offer = syncDynamicOfferFields(store.offers[index]);
+  if (!isOfferCurrentlyLiveInDubai(offer, Date.now(), visitorExpiries)) {
+    throw new Error("Offer has expired, is paused, or reached its usage limit.");
   }
-  if (customerId.length < 3) {
-    throw new Error("Customer phone or email identifier is required for redemption limits.");
-  }
-  const cleanCoupon = (params.couponCode || "").trim().toUpperCase();
-  const validation = await validateOfferSelection({
-    packageId: params.packageId,
-    travelDate: params.travelDate,
-    adults: params.adults,
-    children: params.children,
-    childrenAges: params.childrenAges,
-    privateVehicle: params.privateVehicle,
-    addOnIds: params.addOnIds,
-    couponCode: cleanCoupon,
-    offerId: params.offerId,
-    visitorKey: params.visitorKey
+  const customerIdentifier = normalizeCustomerPhoneKey(booking.customerPhone) || booking.customerEmail.toLowerCase();
+  const used = store.redemptions.filter((r) => r.offerId === offer.id && r.status === "applied" && (normalizeCustomerPhoneKey(r.customerIdentifier) || r.customerIdentifier.toLowerCase()) === customerIdentifier).length;
+  if (used >= (offer.perCustomerLimit ?? 1)) throw new Error("Per-customer redemption limit reached for this offer.");
+  const redeemedAt = (/* @__PURE__ */ new Date()).toISOString();
+  store.redemptions.unshift({
+    id: crypto2.randomUUID(),
+    offerId: offer.id,
+    offerTitle: offer.title,
+    couponCode: booking.couponCode,
+    bookingReference: booking.bookingReference,
+    customerIdentifier,
+    customerEmail: booking.customerEmail || null,
+    packageId: booking.packageId,
+    travelDate: booking.travelDate,
+    adults: booking.adults,
+    children: booking.smallChildren,
+    originalAmountAed: baselineAmountAed,
+    discountAmountAed: booking.promoDiscountAed,
+    finalAmountAed: booking.finalAmountAed,
+    status: "applied",
+    redeemedAt
   });
-  if (!validation.eligible || !validation.appliedOffer) {
-    throw new Error(validation.reason || "Selected offer or coupon is no longer eligible.");
-  }
-  if (validation.appliedOffer.id.startsWith("scratch:")) {
-    const scratchMatch = await resolveScratchCouponMatch(cleanCoupon, params.visitorKey);
-    if (scratchMatch.errorReason || !scratchMatch.reward) {
-      throw new Error(scratchMatch.errorReason || "Scratch coupon is no longer valid.");
-    }
-    const reward = scratchMatch.reward;
-    const claim = scratchMatch.claim;
-    return withStoreLock(async () => {
-      const store = readLocalStore();
-      const nowMs = Date.now();
-      if (store.scratchRedemptions.some((r) => r.bookingReference === bookingRef && r.status === "applied")) {
-        throw new Error(`Duplicate coupon redemption rejected for booking reference ${bookingRef}.`);
-      }
-      if (store.scratchRedemptions.some(
-        (r) => r.rewardId === reward.id && r.customerIdentifier === customerId && r.status === "applied"
-      )) {
-        throw new Error("This promotional coupon has already been redeemed for your contact details.");
-      }
-      const rwIdx = store.scratchRewards.findIndex((r) => r.id === reward.id);
-      if (rwIdx === -1) throw new Error("Scratch reward not found.");
-      const currentReward = store.scratchRewards[rwIdx];
-      if (!currentReward.isActive) {
-        throw new Error("This scratch coupon is no longer active.");
-      }
-      if (currentReward.maxTotalUses !== null && currentReward.currentUses >= currentReward.maxTotalUses) {
-        throw new Error("This scratch coupon has reached its maximum redemption limit.");
-      }
-      if (claim) {
-        const claimIdx = store.scratchClaims.findIndex((c) => c.id === claim.id);
-        if (claimIdx === -1) throw new Error("Scratch coupon claim not found.");
-        const currentClaim = store.scratchClaims[claimIdx];
-        if (currentClaim.status !== "active") {
-          throw new Error("This scratch coupon has already been redeemed or expired.");
-        }
-        if (Date.parse(currentClaim.expiresAt) <= nowMs) {
-          currentClaim.status = "expired";
-          writeLocalStore(store);
-          throw new Error("Your 10-minute scratch coupon has expired.");
-        }
-        currentClaim.status = "redeemed";
-        currentClaim.bookingReference = bookingRef;
-        currentClaim.redeemedAt = new Date(nowMs).toISOString();
-      }
-      const scratchRecord = {
-        id: params.idempotencyKey || crypto.randomUUID(),
-        claimId: claim?.id || null,
-        rewardId: currentReward.id,
-        rewardTitle: currentReward.title,
-        couponCode: cleanCoupon || currentReward.couponCode,
-        bookingReference: bookingRef,
-        customerIdentifier: customerId,
-        customerEmail: params.customerEmail?.trim().toLowerCase() || null,
-        packageId: params.packageId,
-        travelDate: params.travelDate,
-        adults: Math.max(1, Math.floor(params.adults)),
-        children: Math.max(0, Math.floor(params.children || 0)),
-        originalAmountAed: validation.baselineTotalAed,
-        discountAmountAed: validation.savingsAed,
-        finalAmountAed: validation.finalTotalAed,
-        status: "applied",
-        redeemedAt: new Date(nowMs).toISOString()
-      };
-      store.scratchRewards[rwIdx] = {
-        ...currentReward,
-        currentUses: currentReward.currentUses + 1,
-        updatedAt: new Date(nowMs).toISOString()
-      };
-      store.scratchRedemptions.unshift(scratchRecord);
-      appendLocalNotification(store, {
-        type: "coupon",
-        title: `Coupon ${scratchRecord.couponCode} redeemed`,
-        message: `Booking ${bookingRef} applied -AED ${scratchRecord.discountAmountAed} (${currentReward.title}).`,
-        relatedId: bookingRef
-      });
-      writeLocalStore(store);
-      broadcastOffersUpdated();
-      return {
-        validation,
-        redemption: {
-          id: scratchRecord.id,
-          offerId: validation.appliedOffer.id,
-          offerTitle: currentReward.title,
-          couponCode: scratchRecord.couponCode,
-          bookingReference: bookingRef,
-          customerIdentifier: customerId,
-          customerEmail: scratchRecord.customerEmail,
-          packageId: params.packageId,
-          travelDate: params.travelDate,
-          adults: scratchRecord.adults,
-          children: scratchRecord.children,
-          originalAmountAed: validation.baselineTotalAed,
-          discountAmountAed: validation.savingsAed,
-          finalAmountAed: validation.finalTotalAed,
-          status: "applied",
-          redeemedAt: scratchRecord.redeemedAt
-        }
-      };
-    });
-  }
-  if (validation.appliedOffer.id !== params.offerId && params.offerId) {
-    throw new Error(validation.reason || "Selected offer is no longer eligible.");
-  }
-  const targetOfferId = validation.appliedOffer.id;
-  return withStoreLock(async () => {
-    const store = readLocalStore();
-    const idempotencyKey = params.idempotencyKey || `${targetOfferId}:${bookingRef}`;
-    const existingByIdem = store.redemptions.find((r) => r.bookingReference === bookingRef && r.offerId === targetOfferId);
-    if (existingByIdem) {
-      if (params.idempotencyKey && existingByIdem.id === params.idempotencyKey) {
-        return { redemption: existingByIdem, validation };
-      }
-      throw new Error(`Duplicate redemption rejected for booking reference ${bookingRef}.`);
-    }
-    const offerIdx = store.offers.findIndex((o) => o.id === targetOfferId);
-    if (offerIdx === -1) throw new Error("Offer not found.");
-    const offer = syncDynamicOfferFields(store.offers[offerIdx]);
-    const localVisitorExpiries = {};
-    if (offer.countdownMode === "evergreen_visitor") {
-      const cleanKey = sanitizeVisitorKey(params.visitorKey);
-      const timerRow = cleanKey ? store.visitorTimers.find(
-        (t) => t.visitorKey === cleanKey && t.offerId === offer.id && t.timerVersion === (offer.timerVersion ?? 1)
-      ) : void 0;
-      if (timerRow) {
-        localVisitorExpiries[offer.id] = timerRow.expiresAt;
-      } else {
-        throw new Error("Visitor session timer not initialized or expired.");
-      }
-    }
-    if (!isOfferCurrentlyLiveInDubai(offer, Date.now(), localVisitorExpiries)) {
-      throw new Error("Offer has expired, is paused, or reached its usage limit.");
-    }
-    const customerRedemptions = store.redemptions.filter(
-      (r) => r.offerId === targetOfferId && r.customerIdentifier === customerId && r.status === "applied"
-    ).length;
-    if (customerRedemptions >= (offer.perCustomerLimit ?? 1)) {
-      throw new Error(
-        `Per-customer redemption limit (${offer.perCustomerLimit ?? 1}) reached for this offer.`
-      );
-    }
-    const record = {
-      id: idempotencyKey || crypto.randomUUID(),
-      offerId: offer.id,
-      offerTitle: offer.title,
-      couponCode: params.couponCode?.trim().toUpperCase() || offer.couponCode || null,
-      bookingReference: bookingRef,
-      customerIdentifier: customerId,
-      customerEmail: params.customerEmail?.trim().toLowerCase() || null,
-      packageId: params.packageId,
-      travelDate: params.travelDate,
-      adults: Math.max(1, Math.floor(params.adults)),
-      children: Math.max(0, Math.floor(params.children || 0)),
-      originalAmountAed: validation.baselineTotalAed,
-      discountAmountAed: validation.savingsAed,
-      finalAmountAed: validation.finalTotalAed,
-      status: "applied",
-      redeemedAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    const nextUses = (offer.currentUses ?? 0) + 1;
-    store.offers[offerIdx] = syncDynamicOfferFields({
-      ...offer,
-      currentUses: nextUses,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    });
-    store.redemptions.unshift(record);
-    writeLocalStore(store);
-    broadcastOffersUpdated();
-    return { redemption: record, validation };
-  });
+  store.offers[index] = syncDynamicOfferFields({ ...offer, currentUses: (offer.currentUses ?? 0) + 1, updatedAt: redeemedAt });
 }
 async function recordOfferAnalyticsEvent(params) {
   const validTypes = ["impression", "click", "eligibility_check", "checkout_apply"];
@@ -5886,7 +6495,7 @@ async function recordOfferAnalyticsEvent(params) {
     const store = readLocalStore();
     if (!store.offers.some((o) => o.id === params.offerId)) return;
     store.analyticsEvents.push({
-      id: crypto.randomUUID(),
+      id: crypto2.randomUUID(),
       offerId: params.offerId,
       eventType: params.eventType,
       position: params.position,
@@ -5963,17 +6572,17 @@ function maskIdentifier(val) {
 }
 function signLocalAdminToken(payload) {
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig = crypto.createHmac("sha256", getSessionSecret()).update(encoded).digest("base64url");
+  const sig = crypto2.createHmac("sha256", getSessionSecret()).update(encoded).digest("base64url");
   return `${encoded}.${sig}`;
 }
 function verifyLocalAdminToken(token) {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
-  const expectedSig = crypto.createHmac("sha256", getSessionSecret()).update(encoded).digest("base64url");
+  const expectedSig = crypto2.createHmac("sha256", getSessionSecret()).update(encoded).digest("base64url");
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+  if (sigBuf.length !== expBuf.length || !crypto2.timingSafeEqual(sigBuf, expBuf)) {
     return null;
   }
   try {
@@ -5990,7 +6599,7 @@ var ADMIN_AUTH_MAX_ATTEMPTS = 5;
 var adminAuthAttemptMap = /* @__PURE__ */ new Map();
 var revokedAdminTokenHashes = /* @__PURE__ */ new Map();
 function hashBearerToken(token) {
-  return crypto.createHash("sha256").update(token).digest("hex");
+  return crypto2.createHash("sha256").update(token).digest("hex");
 }
 function revokeAdminBearerToken(token) {
   const trimmed = token.trim();
@@ -6083,6 +6692,9 @@ function clearAdminAuthRateLimit(clientIp, email) {
   }
 }
 function resolveErrorHttpStatus(err, fallback) {
+  if (err instanceof ScratchServiceError) {
+    return err.statusCode;
+  }
   if (err instanceof FirestorePersistenceError) {
     return err.statusCode;
   }
@@ -6107,7 +6719,7 @@ function sanitizeServerErrorMessage(err, fallback) {
 function getAdminAuthStatus() {
   const tokenVerifyReady = isFirebaseTokenVerificationConfigured();
   return {
-    available: tokenVerifyReady || Boolean(process.env.ADMIN_PASSCODE?.trim()),
+    available: tokenVerifyReady && hasFirebaseServerCredentials() || Boolean(allowLocalStore() && process.env.ADMIN_PASSCODE?.trim()),
     mode: tokenVerifyReady ? "firebase" : "local",
     firebaseConfigured: tokenVerifyReady,
     firestoreServerSyncConfigured: hasFirebaseServerCredentials(),
@@ -6115,14 +6727,14 @@ function getAdminAuthStatus() {
   };
 }
 function verifyLocalAdminLogin(passcode) {
-  const envPass = process.env.ADMIN_PASSCODE?.trim();
+  const envPass = allowLocalStore() ? process.env.ADMIN_PASSCODE?.trim() : void 0;
   const attempt = passcode.trim();
   if (!attempt || !envPass) {
     throw new Error("Invalid email address or password.");
   }
   const aBuf = Buffer.from(attempt);
   const bBuf = Buffer.from(envPass);
-  if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+  if (aBuf.length !== bBuf.length || !crypto2.timingSafeEqual(aBuf, bBuf)) {
     throw new Error("Invalid email address or password.");
   }
   return {
@@ -6150,7 +6762,7 @@ async function authenticateAdminRequest(req) {
       };
     }
   }
-  if (process.env.ADMIN_PASSCODE?.trim()) {
+  if (allowLocalStore() && process.env.ADMIN_PASSCODE?.trim()) {
     const local = verifyLocalAdminToken(token);
     if (!local) return null;
     return {
@@ -6169,7 +6781,15 @@ function registerOfferApiRoutes(app) {
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
     }
-    next();
+    if (req.path === "/admin/auth/status" || req.path === "/offers/stream" || (req.path === "/scratch/state" || req.path === "/scratch/reveal" || req.path === "/scratch/redeem")) {
+      return next();
+    }
+    void initializePersistenceStore().then(() => next()).catch((err) => {
+      res.status(resolveErrorHttpStatus(err, 503)).json({
+        error: "Database temporarily unavailable. Please try again.",
+        code: "database_unavailable"
+      });
+    });
   });
   app.get("/api/offers/public", async (req, res) => {
     try {
@@ -6236,30 +6856,8 @@ data: ${JSON.stringify({ ok: true })}
       res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
     }
   });
-  app.post("/api/offers/redeem", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
-      const result = await redeemOfferServerSide({
-        offerId: String(body.offerId || ""),
-        bookingReference: String(body.bookingReference || ""),
-        customerIdentifier: String(body.customerIdentifier || ""),
-        customerEmail: body.customerEmail ? String(body.customerEmail) : void 0,
-        packageId: String(body.packageId || ""),
-        travelDate: String(body.travelDate || getDubaiDateIso()),
-        adults: Number(body.adults) || 1,
-        children: Number(body.children) || 0,
-        childrenAges: Array.isArray(body.childrenAges) ? body.childrenAges : [],
-        privateVehicle: Boolean(body.privateVehicle),
-        addOnIds: Array.isArray(body.addOnIds) ? body.addOnIds : [],
-        couponCode: body.couponCode ? String(body.couponCode) : void 0,
-        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : void 0,
-        visitorKey
-      });
-      res.status(201).json(result);
-    } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 409)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
-    }
+  app.post("/api/offers/redeem", (_req, res) => {
+    res.status(409).json({ error: "Redeem your coupon by submitting a booking.", code: "booking_required" });
   });
   app.post("/api/offers/events", async (req, res) => {
     try {
@@ -6405,7 +7003,7 @@ data: ${JSON.stringify({ ok: true })}
         });
       }
     }
-    if (process.env.ADMIN_PASSCODE?.trim()) {
+    if (allowLocalStore() && process.env.ADMIN_PASSCODE?.trim()) {
       const local = verifyLocalAdminToken(token);
       if (local) {
         clearAdminAuthRateLimit(clientIp, emailHint);
@@ -6627,94 +7225,82 @@ data: ${JSON.stringify({ ok: true })}
     try {
       const visitorKey = resolveVisitorKey(req, res, req.query?.visitorKey);
       const state = await getScratchPublicState(visitorKey);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.json(state);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/scratch/state", err, 500);
     }
   });
   app.post("/api/scratch/reveal", async (req, res) => {
     try {
-      const visitorKey = resolveVisitorKey(req, res, req.body?.visitorKey);
+      const body = safeGetBody(req);
+      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
       const state = await revealScratchReward(visitorKey);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.status(201).json(state);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/scratch/reveal", err, 500);
     }
   });
   app.post("/api/scratch/validate", async (req, res) => {
     try {
-      const visitorKey = resolveVisitorKey(req, res, req.body?.visitorKey);
-      const result = await validateOfferSelection({ ...req.body || {}, visitorKey });
+      const body = safeGetBody(req);
+      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
+      const result = await validateOfferSelection({ ...body, packageId: String(body.packageId || ""), visitorKey });
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.json(result);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/scratch/validate", err, 400);
     }
   });
-  app.post("/api/scratch/redeem", async (req, res) => {
-    try {
-      const body = req.body || {};
-      const visitorKey = resolveVisitorKey(req, res, body.visitorKey);
-      const result = await redeemOfferServerSide({
-        offerId: String(body.offerId || ""),
-        bookingReference: String(body.bookingReference || ""),
-        customerIdentifier: String(body.customerIdentifier || ""),
-        customerEmail: body.customerEmail ? String(body.customerEmail) : void 0,
-        packageId: String(body.packageId || ""),
-        travelDate: String(body.travelDate || getDubaiDateIso()),
-        adults: Number(body.adults) || 1,
-        children: Number(body.children) || 0,
-        childrenAges: Array.isArray(body.childrenAges) ? body.childrenAges : [],
-        privateVehicle: Boolean(body.privateVehicle),
-        addOnIds: Array.isArray(body.addOnIds) ? body.addOnIds : [],
-        couponCode: body.couponCode ? String(body.couponCode) : void 0,
-        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : void 0,
-        visitorKey
-      });
-      res.status(201).json(result);
-    } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 409)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
-    }
+  app.post("/api/scratch/redeem", (_req, res) => {
+    res.status(409).json({ error: "Redeem your coupon by submitting a booking.", code: "booking_required" });
   });
-  app.get("/api/admin/scratch", requireCoreAdminRead, async (_req, res) => {
+  app.get("/api/admin/scratch", requireCoreAdminRead, async (req, res) => {
     try {
       const overview = await getScratchAdminOverview();
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.json(overview);
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 500)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/admin/scratch", err, 500);
     }
   });
   app.put("/api/admin/scratch/settings", requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = req.admin;
-      const settings = await updateScratchSettings(req.body || {}, admin?.id);
+      const settings = await updateScratchSettings(safeGetBody(req), admin?.id);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.json({ settings });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/admin/scratch/settings", err, 400);
     }
   });
   app.post("/api/admin/scratch/rewards", requireCoreAdminWrite, async (req, res) => {
     try {
       const admin = req.admin;
-      const reward = await upsertScratchReward(req.body || {}, void 0, admin?.id);
+      const reward = await upsertScratchReward(safeGetBody(req), void 0, admin?.id);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.status(201).json({ reward });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/admin/scratch/rewards", err, 400);
     }
   });
   app.put("/api/admin/scratch/rewards/:id", requireCoreAdminWrite, async (req, res) => {
     try {
-      const reward = await upsertScratchReward(req.body || {}, req.params.id);
+      const reward = await upsertScratchReward(safeGetBody(req), req.params.id);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.json({ reward });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/admin/scratch/rewards/:id", err, 400);
     }
   });
   app.delete("/api/admin/scratch/rewards/:id", requireCoreAdminWrite, async (req, res) => {
     try {
       await deleteScratchReward(req.params.id);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.json({ ok: true });
     } catch (err) {
-      res.status(resolveErrorHttpStatus(err, 400)).json({ error: sanitizeServerErrorMessage(err, "Unable to complete the request.") });
+      sendScratchJsonError(res, req, "/api/admin/scratch/rewards/:id", err, 400);
     }
   });
   app.post("/api/bookings", async (req, res) => {
@@ -6971,7 +7557,7 @@ data: ${JSON.stringify({ ok: true })}
       const body = req.body || {};
       const item = await withStoreLock(async () => {
         const store = readLocalStore();
-        const id = String(body.id || `gal_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`).trim();
+        const id = String(body.id || `gal_${Date.now()}_${crypto2.randomBytes(2).toString("hex")}`).trim();
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         const record = {
           id,
@@ -7036,7 +7622,7 @@ data: ${JSON.stringify({ ok: true })}
         return res.status(403).json({ error: "You do not have permission to log activity for this resource." });
       }
       const log = {
-        id: `log_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+        id: `log_${Date.now()}_${crypto2.randomBytes(2).toString("hex")}`,
         actorUid: admin?.id || "admin",
         actorEmail: admin?.email || "admin",
         action: String(body.action || "admin_action").slice(0, 80),
@@ -7115,7 +7701,7 @@ data: ${JSON.stringify({ ok: true })}
           broadcastOffersUpdated();
           return { conversation: existing, messages: existing.messages || [] };
         }
-        const newId = `conv_${crypto.randomBytes(14).toString("hex")}`;
+        const newId = `conv_${crypto2.randomBytes(14).toString("hex")}`;
         const created = {
           id: newId,
           ownerUid,
@@ -7192,7 +7778,7 @@ data: ${JSON.stringify({ ok: true })}
         }
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
-        const msgId = `msg_${nowMs}_${crypto.randomBytes(3).toString("hex")}`;
+        const msgId = `msg_${nowMs}_${crypto2.randomBytes(3).toString("hex")}`;
         const customerMsg = {
           id: msgId,
           conversationId: conv.id,
@@ -7343,7 +7929,7 @@ data: ${JSON.stringify({ ok: true })}
         }
         const nowIso = (/* @__PURE__ */ new Date()).toISOString();
         const msg = {
-          id: `msg_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          id: `msg_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
           conversationId: conv.id,
           sender: "agent",
           text,
@@ -7487,134 +8073,112 @@ function checkSlidingIpRateLimit(bucket, ip, maxRequests, windowMs) {
 }
 function generateInquiryReference(seedId, createdAt) {
   const datePart = (createdAt ? createdAt.slice(0, 10) : getDubaiDateIso()).replace(/-/g, "").slice(2);
-  const suffix = seedId ? seedId.replace(/-/g, "").slice(0, 6).toUpperCase() : crypto.randomBytes(3).toString("hex").toUpperCase();
+  const suffix = seedId ? seedId.replace(/-/g, "").slice(0, 6).toUpperCase() : crypto2.randomBytes(3).toString("hex").toUpperCase();
   return `INQ-${datePart}-${suffix}`;
 }
 function generateBookingReference() {
   const datePart = getDubaiDateIso().replace(/-/g, "").slice(2);
-  const randPart = crypto.randomBytes(3).toString("hex").toUpperCase();
+  const randPart = crypto2.randomBytes(6).toString("hex").toUpperCase();
   return `DXB-${datePart}-${randPart}`;
 }
 async function createServerBooking(params) {
-  const effectivePackages = await getEffectivePackages();
-  const pkg = effectivePackages.find(
-    (p) => p.id === params.packageId || p.slug === params.packageId
-  );
-  if (!pkg) {
-    throw new Error("Please choose a valid Dubai desert safari package.");
-  }
-  const customerName = String(params.customerName || "").trim().slice(0, 120);
-  const customerPhone = String(params.customerPhone || "").trim().slice(0, 60);
-  const customerEmail = String(params.customerEmail || "").trim().slice(0, 160);
-  const pickupLocation = String(params.pickupLocation || "").trim().slice(0, 220);
-  if (customerName.length < 2) {
-    throw new Error("Guest full name is required (minimum 2 characters).");
-  }
-  if (customerPhone.length < 6) {
-    throw new Error("A valid WhatsApp or mobile phone number is required.");
-  }
-  if (pickupLocation.length < 2) {
-    throw new Error("Please provide your Dubai pickup hotel, residence, or landmark.");
-  }
-  const bookingChannel = params.bookingChannel === "whatsapp_inquiry" || params.whatsappDispatched === true ? "whatsapp_inquiry" : "direct_request";
-  const whatsappDispatched = bookingChannel === "whatsapp_inquiry";
-  const clientRequestId = String(params.clientRequestId || "").trim().slice(0, 100);
-  const travelDate = params.travelDate && /^\d{4}-\d{2}-\d{2}$/.test(params.travelDate) ? params.travelDate : getDubaiDateIso();
-  const legacyOlder = Math.min(20, Math.max(0, Math.floor(Number(params.olderChildren) || 0)));
-  const adults = Math.min(
-    40,
-    Math.max(1, Math.floor(Number(params.adults) || 1)) + legacyOlder
-  );
-  const smallChildren = Math.min(20, Math.max(0, Math.floor(Number(params.smallChildren) || 0)));
-  const olderChildren = 0;
-  const children = smallChildren;
-  const childrenAges = Array.from({ length: smallChildren }, () => 3);
-  const privateVehicle = Boolean(params.privateVehicle);
-  const requestedAddOns = Array.isArray(params.addOnIds) ? params.addOnIds.map(String) : [];
-  const validAddOnMap = new Map([...pkg.addOns, ...SHARED_ADD_ONS].map((a) => [a.id, a]));
-  const normalizedAddOnIds = Array.from(new Set(requestedAddOns)).filter((id) => validAddOnMap.has(id));
-  const selectedAddOns = normalizedAddOnIds.map((id) => {
-    const item = validAddOnMap.get(id);
-    return { id: item.id, name: item.name, priceAed: item.priceAed };
-  });
-  const cleanCoupon = String(params.couponCode || "").trim().toUpperCase();
   const visitorTimers = params.visitorKey ? await getOrCreateVisitorOfferTimers(params.visitorKey) : {};
   const visitorExpiries = timersToExpiryMap(visitorTimers);
-  if (clientRequestId) {
-    const existingLocal = readLocalStore().bookings.find(
-      (b) => b.clientRequestId && b.clientRequestId === clientRequestId
+  let scratchToRedeem = null;
+  return withStoreLock(async () => {
+    const effectivePackages = await getEffectivePackages();
+    const pkg = effectivePackages.find(
+      (p) => p.id === params.packageId || p.slug === params.packageId
     );
-    if (existingLocal) {
-      const existingPricing = calculateBookingPrice({
-        pkg,
-        adults,
-        children,
-        childrenAges,
-        privateVehicle,
-        addOnIds: normalizedAddOnIds,
-        offers: [],
-        referenceDateIso: travelDate
-      });
-      return {
-        booking: existingLocal,
-        pricing: existingPricing,
-        deduplicated: true
-      };
+    if (!pkg || pkg.isPublished === false) {
+      throw new Error("Please choose a valid Dubai desert safari package.");
     }
-  }
-  const allOffers = await fetchAllOffersFromDataSource();
-  const liveOffers = allOffers.filter(
-    (o) => isOfferCurrentlyLiveInDubai(o, Date.now(), visitorExpiries)
-  );
-  const scratchMatch = cleanCoupon ? await resolveScratchCouponMatch(cleanCoupon, params.visitorKey) : { offer: null, claim: null, reward: null, errorReason: null };
-  if (cleanCoupon && scratchMatch.errorReason) {
-    throw new Error(scratchMatch.errorReason);
-  }
-  const effectiveOffers = scratchMatch.offer ? [scratchMatch.offer, ...liveOffers] : liveOffers;
-  const pricing = calculateBookingPrice({
-    pkg,
-    adults,
-    children,
-    childrenAges,
-    privateVehicle,
-    addOnIds: normalizedAddOnIds,
-    offers: effectiveOffers,
-    selectedOfferId: scratchMatch.offer?.id || params.offerId || null,
-    couponCode: cleanCoupon,
-    referenceDateIso: travelDate,
-    visitorExpiries
-  });
-  if (pricing.guestLimitError) {
-    throw new Error(pricing.guestLimitError);
-  }
-  if (cleanCoupon && pricing.couponStatus === "invalid") {
-    throw new Error(`Coupon "${cleanCoupon}" is expired, inactive, or not valid for this booking.`);
-  }
-  const bookingReference = generateBookingReference();
-  const shouldRedeemOffer = Boolean(pricing.appliedOfferId && pricing.promotionalSavingsAed > 0);
-  if (shouldRedeemOffer) {
-    await redeemOfferServerSide({
-      offerId: pricing.appliedOfferId,
-      bookingReference,
-      customerIdentifier: customerPhone || customerEmail,
-      customerEmail: customerEmail || void 0,
-      packageId: pkg.id,
-      travelDate,
+    const customerName = String(params.customerName || "").trim().slice(0, 120);
+    const customerPhone = String(params.customerPhone || "").trim().slice(0, 60);
+    const customerEmail = String(params.customerEmail || "").trim().slice(0, 160);
+    const pickupLocation = String(params.pickupLocation || "").trim().slice(0, 220);
+    if (customerName.length < 2) {
+      throw new Error("Guest full name is required (minimum 2 characters).");
+    }
+    if (!/^[+\d\s().-]+$/.test(customerPhone) || customerPhone.replace(/\D/g, "").length < 7 || customerPhone.replace(/\D/g, "").length > 16) {
+      throw new Error("A valid WhatsApp or mobile phone number is required.");
+    }
+    if (customerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(customerEmail)) throw new Error("Please provide a valid email address.");
+    if (pickupLocation.length < 2) {
+      throw new Error("Please provide your Dubai pickup hotel, residence, or landmark.");
+    }
+    const bookingChannel = params.bookingChannel === "whatsapp_inquiry" || params.whatsappDispatched === true ? "whatsapp_inquiry" : "direct_request";
+    const whatsappDispatched = false;
+    const clientRequestId = String(params.clientRequestId || "").trim().slice(0, 100);
+    const travelDate = String(params.travelDate || "");
+    const travelDateMs = Date.parse(travelDate + "T00:00:00Z");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(travelDate) || !Number.isFinite(travelDateMs) || new Date(travelDateMs).toISOString().slice(0, 10) !== travelDate || travelDate < getDubaiDateIso()) {
+      throw new Error("Please select a valid future travel date.");
+    }
+    const legacyOlder = Math.min(20, Math.max(0, Math.floor(Number(params.olderChildren) || 0)));
+    const adults = Math.min(
+      40,
+      Math.max(1, Math.floor(Number(params.adults) || 1)) + legacyOlder
+    );
+    const smallChildren = Math.min(20, Math.max(0, Math.floor(Number(params.smallChildren) || 0)));
+    const olderChildren = 0;
+    const children = smallChildren;
+    const childrenAges = Array.from({ length: smallChildren }, () => 3);
+    const privateVehicle = Boolean(params.privateVehicle);
+    const requestedAddOns = Array.isArray(params.addOnIds) ? params.addOnIds.map(String) : [];
+    const validAddOnMap = new Map(pkg.addOns.filter((a) => !(a.id === "private-transfer" && (privateVehicle && pkg.privateVehiclePrice || pkg.pricingModel === "per_vehicle"))).map((a) => [a.id, a]));
+    const normalizedAddOnIds = Array.from(new Set(requestedAddOns)).filter((id) => validAddOnMap.has(id));
+    const selectedAddOns = normalizedAddOnIds.map((id) => {
+      const item = validAddOnMap.get(id);
+      return { id: item.id, name: item.name, priceAed: item.priceAed };
+    });
+    const cleanCoupon = String(params.couponCode || "").trim().toUpperCase();
+    if (clientRequestId) {
+      const existingLocal = readLocalStore().bookings.find(
+        (b) => b.clientRequestId && b.clientRequestId === clientRequestId
+      );
+      if (existingLocal) {
+        if (existingLocal.visitorKey !== params.visitorKey || existingLocal.customerPhone !== customerPhone || existingLocal.customerEmail !== customerEmail || existingLocal.packageId !== pkg.id || existingLocal.travelDate !== travelDate) {
+          throw new Error("Booking request ID is already in use. Please start a new request.");
+        }
+        return { booking: existingLocal, deduplicated: true };
+      }
+    }
+    const allOffers = await fetchAllOffersFromDataSource();
+    const liveOffers = allOffers.filter(
+      (o) => isOfferCurrentlyLiveInDubai(o, Date.now(), visitorExpiries)
+    );
+    const scratchMatch = cleanCoupon ? await resolveScratchCouponMatch(cleanCoupon, params.visitorKey) : { offer: null, claim: null, reward: null, errorReason: null };
+    if (cleanCoupon && scratchMatch.errorReason) {
+      throw new Error(scratchMatch.errorReason);
+    }
+    const effectiveOffers = scratchMatch.offer ? [scratchMatch.offer, ...liveOffers] : liveOffers;
+    const pricing = calculateBookingPrice({
+      pkg,
       adults,
       children,
       childrenAges,
       privateVehicle,
       addOnIds: normalizedAddOnIds,
-      couponCode: pricing.appliedCouponCode || cleanCoupon || void 0,
-      visitorKey: params.visitorKey
+      offers: effectiveOffers,
+      selectedOfferId: scratchMatch.offer?.id || params.offerId || null,
+      couponCode: cleanCoupon,
+      referenceDateIso: travelDate,
+      visitorExpiries
     });
-  }
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const originalGrossAed = pricing.originalTotalAed + pricing.addOnsTotalAed;
-  const booking = await withStoreLock(async () => {
+    if (pricing.guestLimitError) {
+      throw new Error(pricing.guestLimitError);
+    }
+    if (cleanCoupon && pricing.couponStatus === "invalid") {
+      throw new Error(`Coupon "${cleanCoupon}" is expired, inactive, or not valid for this booking.`);
+    }
+    const bookingReference = generateBookingReference();
+    const shouldRedeemOffer = Boolean(pricing.appliedOfferId && pricing.promotionalSavingsAed > 0);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const originalGrossAed = pricing.originalTotalAed + pricing.addOnsTotalAed;
     const store = readLocalStore();
     const record = {
-      id: crypto.randomUUID(),
+      id: crypto2.randomUUID(),
       bookingReference,
       packageId: pkg.id,
       packageName: pkg.name,
@@ -7633,13 +8197,16 @@ async function createServerBooking(params) {
       customerPhone,
       customerEmail,
       originalAmountAed: originalGrossAed,
+      addOnsTotalAed: pricing.addOnsTotalAed,
+      unitAdultSaleAed: pricing.unitAdultSaleAed,
+      isFixedPackage: pricing.isFixedPackage,
       packageDiscountAed: pricing.packageDiscountAed,
       promoDiscountAed: pricing.promotionalSavingsAed,
       finalAmountAed: pricing.finalTotalAed,
       appliedOfferId: pricing.appliedOfferId,
       appliedOfferTitle: pricing.appliedOfferTitle,
       couponCode: pricing.appliedCouponCode || (cleanCoupon || null),
-      scratchClaimId: scratchMatch.claim?.id || null,
+      scratchClaimId: pricing.appliedOfferId?.startsWith("scratch:") ? scratchMatch.claim?.id || null : null,
       bookingStatus: "pending",
       paymentStatus: "unpaid",
       paymentMethod: "pay_on_pickup",
@@ -7651,6 +8218,32 @@ async function createServerBooking(params) {
       createdAt: nowIso,
       updatedAt: nowIso
     };
+    if (shouldRedeemOffer && pricing.appliedOfferId) {
+      if (pricing.appliedOfferId.startsWith("scratch:")) {
+        if (!scratchMatch.claim || !scratchMatch.reward || !params.visitorKey) {
+          throw new Error("A valid scratch reward claim is required.");
+        }
+        scratchToRedeem = {
+          rewardId: scratchMatch.reward.id,
+          claimId: scratchMatch.claim.id,
+          visitorKey: params.visitorKey,
+          expectedRewardDiscountAed: scratchMatch.reward.discountAed,
+          couponCode: scratchMatch.claim.uniqueCode,
+          bookingReference,
+          customerIdentifier: normalizeCustomerPhoneKey(customerPhone) || customerEmail.toLowerCase(),
+          customerEmail: customerEmail || null,
+          packageId: pkg.id,
+          travelDate,
+          adults,
+          children,
+          originalAmountAed: pricing.baselineTotalAed + pricing.addOnsTotalAed,
+          discountAmountAed: pricing.promotionalSavingsAed,
+          finalAmountAed: pricing.finalTotalAed
+        };
+      } else {
+        applyBookingOffer(store, pricing.appliedOfferId, record, pricing.baselineTotalAed + pricing.addOnsTotalAed, visitorExpiries);
+      }
+    }
     store.bookings.unshift(record);
     store.paymentRecords.unshift({
       id: `pay_${record.id}`,
@@ -7675,9 +8268,12 @@ async function createServerBooking(params) {
     });
     writeLocalStore(store);
     broadcastOffersUpdated();
-    return record;
+    return { booking: record, pricing };
+  }, async (tx, result) => {
+    if (scratchToRedeem && !("deduplicated" in result)) {
+      await redeemScratchCouponInFirestore(requireScratchFirestoreDb(), scratchToRedeem, tx);
+    }
   });
-  return { booking, pricing };
 }
 function normalizeCustomerPhoneKey(rawPhone) {
   let digits = String(rawPhone || "").replace(/\D/g, "");
@@ -7879,7 +8475,7 @@ async function createSupportInquiry(params, clientIp = "") {
   } else if (message.length < 3) {
     throw new InquiryApiError("Please include a brief inquiry message.", 400);
   }
-  const submittedHash = crypto.createHash("sha256").update(
+  const submittedHash = crypto2.createHash("sha256").update(
     `${source}|${customerEmail.toLowerCase()}|${message.replace(/\s+/g, " ").trim().toLowerCase()}`
   ).digest("hex");
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -7908,7 +8504,7 @@ async function createSupportInquiry(params, clientIp = "") {
     }
     const inquiryReference = generateInquiryReference();
     const record = {
-      id: crypto.randomUUID(),
+      id: crypto2.randomUUID(),
       inquiryReference,
       source,
       customerName,
@@ -8117,7 +8713,7 @@ async function submitPublicCustomerReview(params, clientIp = "") {
       throw new InquiryApiError("You have already submitted this review.", 409);
     }
     const record = {
-      id: crypto.randomUUID(),
+      id: crypto2.randomUUID(),
       customerName,
       customerLocation: customerLocation || void 0,
       source: "company",
@@ -8251,7 +8847,7 @@ async function importAdminCustomerReviews(payload) {
     const store = readLocalStore();
     const imported = normalizedBatch.map((r) => ({
       ...r,
-      id: crypto.randomUUID(),
+      id: crypto2.randomUUID(),
       createdAt: nowIso,
       updatedAt: nowIso
     }));
@@ -8361,7 +8957,7 @@ function defaultWebsiteSettings() {
 }
 function appendLocalNotification(store, input) {
   const rec = {
-    id: crypto.randomUUID(),
+    id: crypto2.randomUUID(),
     type: input.type,
     title: input.title.slice(0, 160),
     message: input.message.slice(0, 2e3),
@@ -8661,19 +9257,19 @@ async function createVercelApp() {
     }
     next(err);
   });
-  await initializePersistenceStore();
-  app.get("/api/health", (_req, res) => {
-    const firebaseConfigured = Boolean(
-      (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "").trim()
-    );
-    const firestoreServerSyncConfigured = Boolean(
-      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim() || (process.env.FIREBASE_CLIENT_EMAIL || "").trim() && (process.env.FIREBASE_PRIVATE_KEY || "").trim() && firebaseConfigured
-    );
-    res.json({
-      ok: true,
+  app.get("/api/health", async (_req, res) => {
+    const diag = await probeFirebaseFirestore();
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.status(diag.firestoreReady ? 200 : 503).json({
+      ok: diag.firestoreReady,
       runtime: "vercel",
-      firebaseConfigured,
-      firestoreServerSyncConfigured
+      firebaseConfigured: diag.projectIdConfigured,
+      firestoreServerSyncConfigured: diag.credentialsPresent && diag.firestoreReady,
+      firestoreReady: diag.firestoreReady,
+      credentialSource: diag.credentialSource,
+      databaseId: diag.databaseId,
+      firestoreErrorCode: diag.firestoreReady ? null : diag.lastErrorCode
     });
   });
   registerOfferApiRoutes(app);
@@ -8731,8 +9327,23 @@ ${urlNodes}
   });
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
+    const errObj = err;
+    console.error(
+      JSON.stringify({
+        tag: "VercelExpressError",
+        method: req.method,
+        path: req.path,
+        errorName: errObj?.name || typeof err,
+        errorCode: errObj?.code ?? null,
+        errorMessage: String(errObj?.message || err || "unknown").slice(0, 500)
+      })
+    );
     if (req.path.startsWith("/api")) {
-      return res.status(500).json({ error: "Unable to complete the request." });
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      return res.status(500).json({
+        error: "Unable to complete the request.",
+        code: "internal_api_error"
+      });
     }
     return next(err);
   });
@@ -8753,11 +9364,22 @@ async function handler(req, res) {
     const app = await getVercelApp();
     return app(req, res);
   } catch (err) {
-    console.error("[api] Serverless handler error:", err instanceof Error ? err.message : "unknown");
+    const errObj = err;
+    console.error(
+      JSON.stringify({
+        tag: "VercelHandlerError",
+        method: req?.method || "UNKNOWN",
+        url: String(req?.url || "").slice(0, 200),
+        errorName: errObj?.name || typeof err,
+        errorCode: errObj?.code ?? null,
+        errorMessage: String(errObj?.message || err || "unknown").slice(0, 500)
+      })
+    );
     if (!res.headersSent) {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       return res.status(503).json({
-        error: "Database or API temporarily unavailable. Please verify Firebase environment variables and try again."
+        error: "Database or API temporarily unavailable. Please verify Firebase environment variables and try again.",
+        code: "serverless_init_failed"
       });
     }
   }

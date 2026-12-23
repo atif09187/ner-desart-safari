@@ -5,25 +5,172 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.mjs" },
-    { "source": "/sitemap.xml", "destination": "/api/index.mjs" },
-    { "source": "/robots.txt", "destination": "/api/index.mjs" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.mjs"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/index.mjs"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api/index.mjs"
+    },
+    {
+      "source": "/admin",
+      "destination": "/admin/index.html"
+    },
+    {
+      "source": "/admin/(.*)",
+      "destination": "/admin/index.html"
+    },
+    {
+      "source": "/about",
+      "destination": "/about/index.html"
+    },
+    {
+      "source": "/booking",
+      "destination": "/booking/index.html"
+    },
+    {
+      "source": "/camel-riding",
+      "destination": "/camel-riding/index.html"
+    },
+    {
+      "source": "/cancellation-policy",
+      "destination": "/cancellation-policy/index.html"
+    },
+    {
+      "source": "/contact",
+      "destination": "/contact/index.html"
+    },
+    {
+      "source": "/dune-buggy",
+      "destination": "/dune-buggy/index.html"
+    },
+    {
+      "source": "/evening-safari",
+      "destination": "/evening-safari/index.html"
+    },
+    {
+      "source": "/evening-safari-dune-buggy",
+      "destination": "/evening-safari-dune-buggy/index.html"
+    },
+    {
+      "source": "/evening-safari-quad-bike",
+      "destination": "/evening-safari-quad-bike/index.html"
+    },
+    {
+      "source": "/faq",
+      "destination": "/faq/index.html"
+    },
+    {
+      "source": "/gallery",
+      "destination": "/gallery/index.html"
+    },
+    {
+      "source": "/luxury-private-desert-safari",
+      "destination": "/luxury-private-desert-safari/index.html"
+    },
+    {
+      "source": "/morning-safari",
+      "destination": "/morning-safari/index.html"
+    },
+    {
+      "source": "/morning-safari-camel-trekking",
+      "destination": "/morning-safari-camel-trekking/index.html"
+    },
+    {
+      "source": "/morning-safari-quad-bike",
+      "destination": "/morning-safari-quad-bike/index.html"
+    },
+    {
+      "source": "/overnight-safari",
+      "destination": "/overnight-safari/index.html"
+    },
+    {
+      "source": "/packages",
+      "destination": "/packages/index.html"
+    },
+    {
+      "source": "/premium-safari",
+      "destination": "/premium-safari/index.html"
+    },
+    {
+      "source": "/privacy-policy",
+      "destination": "/privacy-policy/index.html"
+    },
+    {
+      "source": "/private-desert-safari-bbq-dinner",
+      "destination": "/private-desert-safari-bbq-dinner/index.html"
+    },
+    {
+      "source": "/private-dune-bashing",
+      "destination": "/private-dune-bashing/index.html"
+    },
+    {
+      "source": "/quad-biking",
+      "destination": "/quad-biking/index.html"
+    },
+    {
+      "source": "/reviews",
+      "destination": "/reviews/index.html"
+    },
+    {
+      "source": "/sandboarding",
+      "destination": "/sandboarding/index.html"
+    },
+    {
+      "source": "/support",
+      "destination": "/support/index.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms/index.html"
+    },
+    {
+      "source": "/vip-evening-safari-quad-bike",
+      "destination": "/vip-evening-safari-quad-bike/index.html"
+    },
+    {
+      "source": "/vip-safari",
+      "destination": "/vip-safari/index.html"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
   ],
   "headers": [
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" }
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=()"
+        }
       ]
     },
     {
       "source": "/admin(.*)",
       "headers": [
-        { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
-        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, private" }
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, private"
+        }
       ]
     }
   ]

@@ -152,20 +152,11 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
 
     void fetchConversationSnapshot(convId);
 
-    let eventSource: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      eventSource = new EventSource('/api/offers/stream');
-      eventSource.addEventListener('offers_updated', () => {
-        void fetchConversationSnapshot(convId);
-      });
-    }
-
     const pollTimer = window.setInterval(() => {
       void fetchConversationSnapshot(convId);
     }, 6000);
 
     return () => {
-      eventSource?.close();
       window.clearInterval(pollTimer);
     };
   }, [conversation?.id, fetchConversationSnapshot]);
@@ -588,3 +579,4 @@ export function LiveSupportChat({ variant = 'compact', onClose }: LiveSupportCha
     </div>
   );
 }
+

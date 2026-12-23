@@ -2,106 +2,15 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getRouteSeoMeta, RouteSeoOptions } from './src/seo/route-seo.ts';
+import { escapeHtmlAttr, injectRouteSeo } from './src/seo/inject-route-seo.ts';
 import { CONTACT_CONFIG } from './src/config/contact-config.ts';
 import { SAFARI_PACKAGES } from './src/config/package-data.ts';
 import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from './src/lib/site-url.ts';
-import { getFirebaseAdminDiagnostics } from './src/server/firebase-admin.ts';
-import { initializePersistenceStore, registerOfferApiRoutes } from './src/server/offers-service.ts';
+import { probeFirebaseFirestore } from './src/server/firebase-admin.ts';
+import { registerOfferApiRoutes } from './src/server/offers-service.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-function escapeHtmlAttr(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function injectRouteSeo(
-  html: string,
-  pathname: string,
-  requestOrigin: string,
-  options?: RouteSeoOptions
-): { html: string; isNotFound: boolean } {
-  const siteUrl = requestOrigin || options?.settings?.websiteUrl || CONTACT_CONFIG.websiteUrl;
-  const mergedOptions: RouteSeoOptions = {
-    ...options,
-    settings: {
-      ...options?.settings,
-      websiteUrl: siteUrl,
-    },
-  };
-  const seo = getRouteSeoMeta(pathname, mergedOptions);
-  const brandName = mergedOptions.settings?.brandName || CONTACT_CONFIG.brandName;
-  const canonicalUrl = resolveAbsoluteSiteUrl(seo.path, siteUrl);
-  const ogImageUrl = resolveAbsoluteSiteUrl(seo.ogImage, siteUrl);
-  const jsonLdScripts = seo.jsonLd
-    .map(
-      (schema) =>
-        `<script type="application/ld+json" data-dynamic-seo="true">${JSON.stringify(schema).replace(/</g, '\\u003c')}</script>`
-    )
-    .join('\n    ');
-
-  let updated = html;
-  updated = updated.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(seo.title)}</title>`);
-  updated = updated.replace(
-    /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="description" content="${escapeHtmlAttr(seo.description)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="robots" content="${escapeHtmlAttr(seo.robots)}" />`
-  );
-  if (updated.includes('<!--SEO_CANONICAL-->')) {
-    updated = updated.replace(
-      '<!--SEO_CANONICAL-->',
-      `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`
-    );
-  } else {
-    updated = updated.replace(
-      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
-      `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`
-    );
-  }
-  updated = updated.replace(
-    /<meta\s+property="og:site_name"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:site_name" content="${escapeHtmlAttr(brandName)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:title" content="${escapeHtmlAttr(seo.title)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:description" content="${escapeHtmlAttr(seo.description)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:title" content="${escapeHtmlAttr(seo.title)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:description" content="${escapeHtmlAttr(seo.description)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />`
-  );
-  updated = updated.replace('<!--SEO_JSON_LD-->', jsonLdScripts);
-
-  return { html: updated, isNotFound: Boolean(seo.isNotFound) };
-}
 
 function getLegacyRedirectTarget(pathname: string): string | null {
   if (pathname === '/index.html') return '/';
@@ -176,15 +85,15 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
     next(err);
   });
 
-  await initializePersistenceStore();
-  app.get('/api/health', (_req, res) => {
-    const diag = getFirebaseAdminDiagnostics();
+  app.get('/api/health', async (_req, res) => {
+    const diag = await probeFirebaseFirestore();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.json({
-      ok: true,
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(diag.firestoreReady ? 200 : 503).json({
+      ok: diag.firestoreReady,
       runtime: isServerless ? 'vercel' : 'node',
       firebaseConfigured: diag.projectIdConfigured,
-      firestoreServerSyncConfigured: diag.credentialsPresent && diag.lastErrorCode === null,
+      firestoreServerSyncConfigured: diag.credentialsPresent && diag.firestoreReady,
       firestoreReady: diag.firestoreReady,
       credentialSource: diag.credentialSource,
       databaseId: diag.databaseId,
@@ -295,7 +204,7 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
       }
     });
   } else if (!isServerless) {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
       '/assets',
       express.static(path.join(distDir, 'assets'), {
@@ -377,3 +286,4 @@ if (!process.env.VERCEL && isDirectExecution) {
     });
   });
 }
+

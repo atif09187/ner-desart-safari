@@ -29,6 +29,7 @@ import {
 import { SafariPackage, calculatePackagePricing } from '../config/package-data';
 import { BookingChannel, BookingRecord, DynamicOffer } from '../types/offers';
 import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
+import { getConfirmedBooking } from '../lib/booking-receipt';
 import { useLanguage } from '../context/LanguageContext';
 import { useSiteData } from '../context/SiteDataContext';
 import {
@@ -50,11 +51,25 @@ import {
 } from '../utils/pricing-engine';
 import {
   buildBookingWhatsAppUrl,
-  generateBookingReferenceId,
   isValidPhoneNumber,
 } from '../utils/whatsapp-booking';
 
 const BOOKING_DRAFT_STORAGE_KEY = 'ddst_booking_draft_v3';
+const BOOKING_REQUEST_KEY = 'ddst_booking_request_v1';
+function getBookingRequestId(payload: object): string {
+  const { offerId: _offerId, ...stableInput } = payload as Record<string, unknown>;
+  const fingerprint = JSON.stringify(stableInput);
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(BOOKING_REQUEST_KEY) || 'null');
+    if (stored?.fingerprint === fingerprint && typeof stored.id === 'string') return stored.id;
+    const id = createIdempotencyKey();
+    window.sessionStorage.setItem(BOOKING_REQUEST_KEY, JSON.stringify({ id, fingerprint }));
+    return id;
+  } catch {
+    return createIdempotencyKey();
+  }
+}
+
 
 function formatCountdownMmSs(ms: number): string {
   const safe = Math.max(0, Math.floor(ms / 1000));
@@ -341,6 +356,7 @@ export function BookingPage() {
   });
   const [couponInput, setCouponInput] = useState(() => {
     if (initialCoupon) return initialCoupon.toUpperCase();
+    if (preservesSamePkgDraft && initialDraft?.couponInput) return initialDraft.couponInput;
     if (activeScratchOffer?.couponCode) return activeScratchOffer.couponCode;
     return '';
   });
@@ -351,7 +367,7 @@ export function BookingPage() {
   const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [scratchNowMs, setScratchNowMs] = useState(() => Date.now());
   const [submittingChannel, setSubmittingChannel] = useState<BookingChannel | null>(null);
-  const [clientRequestId, setClientRequestId] = useState<string>(() => createIdempotencyKey());
+  const submittingRef = useRef(false);
 
   // Customer & pickup state
   const [fullName, setFullName] = useState(() => initialDraft?.fullName || '');
@@ -374,26 +390,6 @@ export function BookingPage() {
     if (initialResolvedPkg) return 2;
     return 1;
   });
-
-  // Regenerate idempotency token whenever key booking fields change prior to dispatch
-  useEffect(() => {
-    if (!submittedBooking) {
-      setClientRequestId(createIdempotencyKey());
-    }
-  }, [
-    rawSelectedPkg.id,
-    date,
-    preferredTime,
-    adults,
-    freeChildrenCount,
-    privateVehicle,
-    selectedAddOnIds,
-    couponInput,
-    fullName,
-    phoneWhatsapp,
-    pickupLocation,
-    submittedBooking,
-  ]);
 
   // Auto-carry active scratch coupon on arrival unless skipped
   useEffect(() => {
@@ -895,7 +891,7 @@ export function BookingPage() {
   };
 
   const submitBookingWithChannel = async (channel: BookingChannel) => {
-    if (submittedBooking || submittingChannel) return;
+    if (submittedBooking || submittingChannel || submittingRef.current) return;
 
     setTouchedFields({
       fullName: true,
@@ -913,58 +909,74 @@ export function BookingPage() {
       return;
     }
 
-    let referenceId = generateBookingReferenceId();
+    submittingRef.current = true;
     setSubmittingChannel(channel);
     setValidationError('');
 
+    let confirmed: BookingRecord;
     try {
+      const payload = {
+        packageId: rawSelectedPkg.id,
+        travelDate: date,
+        preferredTime,
+        adults,
+        smallChildren: freeChildrenCount,
+        privateVehicle: isPrivatePackage || privateVehicle,
+        addOnIds: selectedAddOnIds,
+        pickupLocation: pickupLocation.trim(),
+        pickupDetails: pickupDetails.trim(),
+        specialRequests: specialRequests.trim(),
+        customerName: fullName.trim(),
+        customerPhone: phoneWhatsapp.trim(),
+        customerEmail: email.trim(),
+        couponCode: !rewardSkipped ? couponInput.trim() || undefined : undefined,
+        offerId: !rewardSkipped ? pricing.appliedOfferId : null,
+        visitorKey: getOrCreateClientVisitorKey(),
+        whatsappDispatched: channel === 'whatsapp_inquiry',
+        bookingChannel: channel,
+      };
       const resp = await fetch('/api/bookings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          packageId: rawSelectedPkg.id,
-          travelDate: date,
-          preferredTime,
-          adults,
-          smallChildren: freeChildrenCount,
-          privateVehicle: isPrivatePackage || privateVehicle,
-          addOnIds: selectedAddOnIds,
-          pickupLocation: pickupLocation.trim(),
-          pickupDetails: pickupDetails.trim(),
-          specialRequests: specialRequests.trim(),
-          customerName: fullName.trim(),
-          customerPhone: phoneWhatsapp.trim(),
-          customerEmail: email.trim(),
-          couponCode: !rewardSkipped ? couponInput.trim() || undefined : undefined,
-          offerId: !rewardSkipped ? pricing.appliedOfferId : null,
-          visitorKey: getOrCreateClientVisitorKey(),
-          whatsappDispatched: channel === 'whatsapp_inquiry',
-          bookingChannel: channel,
-          clientRequestId,
-        }),
+        body: JSON.stringify({ ...payload, clientRequestId: getBookingRequestId(payload) }),
       });
-
+      const parsed = await readJsonSafe<unknown>(resp);
       if (!resp.ok) {
-        const parsedErr = await readJsonSafe<{ error?: string }>(resp);
-        await Promise.all([refreshPublicOffers(), refreshScratchState()]);
-        setValidationError(extractApiErrorMessage(parsedErr.data, t.booking.step4.offerRedeemError));
-        setSubmittingChannel(null);
+        setValidationError(extractApiErrorMessage(parsed.data, t.booking.step4.offerRedeemError));
+        // Preserve inputs and coupon on failure; refreshing could change the request ID.
         return;
       }
-
-      const parsed = await readJsonSafe<{
-        booking?: BookingRecord;
-      }>(resp);
-      const data = parsed.data;
-      if (data?.booking?.bookingReference) {
-        referenceId = data.booking.bookingReference;
-      }
-      await Promise.all([refreshPublicOffers(), refreshScratchState()]);
+      const receipt = getConfirmedBooking(parsed.data);
+      if (!receipt) throw new Error('Booking confirmation unavailable');
+      confirmed = receipt;
     } catch {
-      // Allow static fallback confirmation cleanly if API is unreachable
+      setValidationError('We could not confirm your booking. Please try again with the same details.');
+      return;
     } finally {
+      submittingRef.current = false;
       setSubmittingChannel(null);
     }
+
+    const referenceId = confirmed.bookingReference;
+    const confirmedAddOns = confirmed.addOnsTotalAed ?? pricing.addOnsTotalAed;
+    const confirmedPricing = {
+      ...pricing,
+      unitAdultSaleAed: confirmed.unitAdultSaleAed ?? pricing.unitAdultSaleAed,
+      isFixedPackage: confirmed.isFixedPackage ?? pricing.isFixedPackage,
+      originalTotalAed: confirmed.originalAmountAed - confirmedAddOns,
+      baselineTotalAed: confirmed.originalAmountAed - confirmed.packageDiscountAed - confirmedAddOns,
+      packageDiscountAed: confirmed.packageDiscountAed,
+      promotionalSavingsAed: confirmed.promoDiscountAed,
+      totalDiscountAed: confirmed.packageDiscountAed + confirmed.promoDiscountAed,
+      addOnsTotalAed: confirmedAddOns,
+      finalTotalAed: confirmed.finalAmountAed,
+      appliedOfferId: confirmed.appliedOfferId,
+      appliedOfferTitle: confirmed.appliedOfferTitle,
+      appliedCouponCode: confirmed.couponCode,
+      vehiclesCount: confirmed.vehiclesCount,
+      freeChildrenCount: confirmed.smallChildren,
+    };
+    void Promise.allSettled([refreshPublicOffers(), refreshScratchState()]);
 
     const { url } = buildBookingWhatsAppUrl({
       referenceId,
@@ -974,7 +986,7 @@ export function BookingPage() {
       adults,
       freeChildrenCount,
       privateVehicle: isPrivatePackage || privateVehicle,
-      selectedAddOnIds,
+      selectedAddOnIds: confirmed.selectedAddOns.map((item) => item.id),
       customer: {
         fullName: fullName.trim(),
         phoneWhatsapp: phoneWhatsapp.trim(),
@@ -983,28 +995,26 @@ export function BookingPage() {
         pickupDetails: pickupDetails.trim(),
         specialRequests: specialRequests.trim(),
       },
-      pricing,
+      pricing: confirmedPricing,
     });
 
     if (channel === 'whatsapp_inquiry') {
       launchExternalUrlSafely(url);
     }
 
-    const selectedAddOnNames = selectedAddOnIds
-      .map((id) => visibleAddOns.find((a) => a.id === id))
-      .filter((a): a is NonNullable<typeof a> => Boolean(a))
-      .map((a) => `${a.name} (+AED ${a.priceAed})`);
+    const selectedAddOnNames = confirmed.selectedAddOns.map((a) => `${a.name} (+AED ${a.priceAed})`);
 
     const isPrivateRate =
       isPrivatePackage || Boolean(privateVehicle && rawSelectedPkg.privateVehiclePrice);
     const effectiveUnit =
       !isPrivatePackage && privateVehicle && rawSelectedPkg.privateVehiclePrice
         ? rawSelectedPkg.privateVehiclePrice
-        : pricing.unitAdultSaleAed;
+        : confirmedPricing.unitAdultSaleAed;
     const packageUnitPriceLabel = isPrivateRate
       ? `AED ${effectiveUnit.toLocaleString('en-US')} (${selectedPkg.unitDisplayLabel || t.common.perVehicle})`
-      : `AED ${pricing.unitAdultSaleAed.toLocaleString('en-US')} ${t.common.perAdult}`;
+      : `AED ${confirmedPricing.unitAdultSaleAed.toLocaleString('en-US')} ${t.common.perAdult}`;
 
+    try { window.sessionStorage.removeItem(BOOKING_REQUEST_KEY); } catch { /* unavailable */ }
     setSubmittedBooking({
       channel,
       referenceId,
@@ -1016,14 +1026,14 @@ export function BookingPage() {
       date,
       preferredTime,
       adults,
-      freeChildrenCount: pricing.freeChildrenCount,
-      addOnsTotalAed: pricing.addOnsTotalAed,
-      originalTotalAed: pricing.baselineTotalAed + pricing.addOnsTotalAed,
-      discountAed: pricing.promotionalSavingsAed,
-      finalTotalAed: pricing.finalTotalAed,
-      vehiclesCount: pricing.vehiclesCount,
-      appliedOfferTitle: pricing.appliedOfferTitle,
-      appliedCouponCode: pricing.appliedCouponCode,
+      freeChildrenCount: confirmedPricing.freeChildrenCount,
+      addOnsTotalAed: confirmedPricing.addOnsTotalAed,
+      originalTotalAed: confirmedPricing.baselineTotalAed + confirmedPricing.addOnsTotalAed,
+      discountAed: confirmedPricing.promotionalSavingsAed,
+      finalTotalAed: confirmedPricing.finalTotalAed,
+      vehiclesCount: confirmedPricing.vehiclesCount,
+      appliedOfferTitle: confirmedPricing.appliedOfferTitle,
+      appliedCouponCode: confirmedPricing.appliedCouponCode,
       fullName: fullName.trim(),
       phoneWhatsapp: phoneWhatsapp.trim(),
       email: email.trim(),
@@ -1477,7 +1487,7 @@ export function BookingPage() {
                     type="button"
                     onClick={() => {
                       setSubmittedBooking(null);
-                      setClientRequestId(createIdempotencyKey());
+                      try { window.sessionStorage.removeItem(BOOKING_REQUEST_KEY); } catch { /* unavailable */ }
                       setStep(1);
                     }}
                     className="btn-tactile inline-flex items-center gap-2 rounded-xl border border-[#D2C0A4] bg-white px-5 py-3 text-sm font-semibold text-[#141210] hover:bg-[#F2ECE1] cursor-pointer min-h-[46px]"
@@ -2556,3 +2566,4 @@ export function BookingPage() {
     </div>
   );
 }
+

@@ -3,7 +3,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // ------------------------------------------------------------------------
-    // Default-Deny Safety Net (Pillar 1)
+    // Default-Deny Safety Net (Pillar 1) — includes server_state, offer_analytics, visitor_offer_timers.
     // ------------------------------------------------------------------------
     match /{document=**} {
       allow read, write: if false;
@@ -33,6 +33,11 @@ service cloud.firestore {
     function isAdmin() {
       return hasActiveAdminDoc() &&
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['super_admin', 'offer_admin', 'analyst'];
+    }
+
+    function isCoreAdmin() {
+      return hasActiveAdminDoc() &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['super_admin', 'analyst'];
     }
 
     function isAdminWriter() {
@@ -173,8 +178,7 @@ service cloud.firestore {
         (isVerifiedEmail() && request.auth.uid == uid) || isAdmin()
       );
       allow list: if isAdmin();
-      allow create, update: if isValidId(uid) && isSuperAdmin() && isValidAdminUserDoc(request.resource.data);
-      allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
+      allow write: if false;
     }
 
     // ------------------------------------------------------------------------
@@ -183,31 +187,19 @@ service cloud.firestore {
     match /site_settings/{docId} {
       allow get: if isValidId(docId);
       allow list: if request.query.limit != null && request.query.limit <= 10;
-      allow create, update: if isValidId(docId) && isAdminWriter() &&
-        request.resource.data.keys().hasAll(['data']) &&
-        request.resource.data.data is map;
-      allow delete: if isValidId(docId) && isSuperAdmin();
+      allow write: if false;
     }
 
     match /promotion_settings/{docId} {
       allow get: if isValidId(docId);
       allow list: if request.query.limit != null && request.query.limit <= 10;
-      allow create, update: if isValidId(docId) && isAdminWriter() &&
-        request.resource.data.keys().hasAll(['promoSectionEnabled']) &&
-        request.resource.data.promoSectionEnabled is bool;
-      allow delete: if isValidId(docId) && isSuperAdmin();
+      allow write: if false;
     }
 
     match /scratch_settings/{docId} {
       allow get: if isValidId(docId);
       allow list: if request.query.limit != null && request.query.limit <= 10;
-      allow create, update: if isValidId(docId) && isAdminWriter() &&
-        request.resource.data.keys().hasAll(['isEnabled', 'popupDelaySeconds', 'expiryMinutes', 'dailyScratchLimit']) &&
-        request.resource.data.isEnabled is bool &&
-        isBoundedNumber(request.resource.data.popupDelaySeconds, 0, 120) &&
-        isBoundedNumber(request.resource.data.expiryMinutes, 1, 1440) &&
-        isBoundedNumber(request.resource.data.dailyScratchLimit, 1, 20);
-      allow delete: if isValidId(docId) && isSuperAdmin();
+      allow write: if false;
     }
 
     // ------------------------------------------------------------------------
@@ -216,36 +208,31 @@ service cloud.firestore {
     match /packages/{packageId} {
       allow get: if isValidId(packageId) && (resource.data.isPublished == true || isAdmin());
       allow list: if isAdmin() || (resource.data.isPublished == true && request.query.limit != null && request.query.limit <= 100);
-      allow create, update: if isValidId(packageId) && isAdminWriter() && isValidPackageDoc(request.resource.data);
-      allow delete: if isValidId(packageId) && isSuperAdmin();
+      allow write: if false;
     }
 
     match /gallery/{itemId} {
       allow get: if isValidId(itemId) && (resource.data.isPublished == true || isAdmin());
       allow list: if isAdmin() || (resource.data.isPublished == true && request.query.limit != null && request.query.limit <= 200);
-      allow create, update: if isValidId(itemId) && isAdminWriter() && isValidGalleryDoc(request.resource.data);
-      allow delete: if isValidId(itemId) && isAdminWriter();
+      allow write: if false;
     }
 
     match /testimonials/{testimonialId} {
       allow get: if isValidId(testimonialId) && (resource.data.isPublished == true || isAdmin());
       allow list: if isAdmin() || (resource.data.isPublished == true && request.query.limit != null && request.query.limit <= 100);
-      allow create, update: if isValidId(testimonialId) && isAdminWriter() && isValidTestimonialDoc(request.resource.data);
-      allow delete: if isValidId(testimonialId) && isAdminWriter();
+      allow write: if false;
     }
 
     match /offers/{offerId} {
       allow get: if isValidId(offerId) && (resource.data.isActive == true || isAdmin());
       allow list: if isAdmin() || (resource.data.isActive == true && request.query.limit != null && request.query.limit <= 100);
-      allow create, update: if isValidId(offerId) && isAdminWriter() && isValidOfferDoc(request.resource.data);
-      allow delete: if isValidId(offerId) && isAdminWriter();
+      allow write: if false;
     }
 
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId) && (resource.data.status == 'approved' || isAdmin());
       allow list: if isAdmin() || (resource.data.status == 'approved' && request.query.limit != null && request.query.limit <= 100);
-      allow create, update: if isValidId(reviewId) && isAdminWriter() && isValidReviewDoc(request.resource.data);
-      allow delete: if isValidId(reviewId) && isAdminWriter();
+      allow write: if false;
     }
 
     // ------------------------------------------------------------------------
@@ -253,73 +240,69 @@ service cloud.firestore {
     // Public mutations (bookings, scratch reveals, inquiries) run via /api/*
     // ------------------------------------------------------------------------
     match /offer_redemptions/{redemptionId} {
-      allow get: if isValidId(redemptionId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(redemptionId) && isAdminWriter();
+      allow get: if isValidId(redemptionId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /scratch_rewards/{rewardId} {
-      allow get: if isValidId(rewardId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(rewardId) && isAdminWriter();
+      allow get: if isValidId(rewardId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /scratch_claims/{claimId} {
-      allow get: if isValidId(claimId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(claimId) && isAdminWriter();
+      allow get: if isValidId(claimId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /scratch_redemptions/{redemptionId} {
-      allow get: if isValidId(redemptionId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(redemptionId) && isAdminWriter();
+      allow get: if isValidId(redemptionId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /customers/{customerKey} {
-      allow get: if isValidId(customerKey) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update: if isValidId(customerKey) && isAdminWriter();
-      allow delete: if isValidId(customerKey) && isSuperAdmin();
+      allow get: if isValidId(customerKey) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /bookings/{bookingId} {
-      allow get: if isValidId(bookingId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update: if isValidId(bookingId) && isAdminWriter();
-      allow delete: if isValidId(bookingId) && isSuperAdmin();
+      allow get: if isValidId(bookingId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /payment_records/{paymentId} {
-      allow get: if isValidId(paymentId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update: if isValidId(paymentId) && isAdminWriter();
-      allow delete: if isValidId(paymentId) && isSuperAdmin();
+      allow get: if isValidId(paymentId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /contact_inquiries/{inquiryId} {
-      allow get: if isValidId(inquiryId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(inquiryId) && isAdminWriter();
+      allow get: if isValidId(inquiryId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /review_verifications/{reviewId} {
-      allow get: if isValidId(reviewId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(reviewId) && isAdminWriter();
+      allow get: if isValidId(reviewId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if isValidId(notifId) && isAdminWriter();
+      allow get: if isValidId(notifId) && isCoreAdmin();
+      allow list: if isCoreAdmin();
+      allow write: if false;
     }
 
     match /admin_activity_logs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(logId) && isAdminWriter() && isValidActivityLog(request.resource.data);
-      allow update, delete: if false;
+      allow write: if false;
     }
 
     // ------------------------------------------------------------------------
@@ -327,40 +310,17 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /support_conversations/{convId} {
       allow get: if isValidId(convId) && (
-        isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid)
+        isCoreAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid)
       );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
-      allow create: if isValidId(convId) && (
-        isAdminWriter() || (isSignedIn() && isValidCustomerConvCreate(request.resource.data))
-      );
-      allow update: if isValidId(convId) && (
-        isAdminWriter() || (
-          isSignedIn() &&
-          resource.data.ownerUid == request.auth.uid &&
-          request.resource.data.ownerUid == resource.data.ownerUid &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'lastMessageText', 'lastSender', 'unreadByAdmin', 'unreadCount',
-            'customerTypingAt', 'customerLastSeenAt', 'updatedAt'
-          ])
-        )
-      );
-      allow delete: if isValidId(convId) && isSuperAdmin();
+      allow list: if isCoreAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow write: if false;
 
       match /messages/{msgId} {
-        allow get: if isValidId(convId) && isValidId(msgId) && (isAdmin() || isConversationOwner(convId));
-        allow list: if isValidId(convId) && (isAdmin() || isConversationOwner(convId));
-        allow create: if isValidId(convId) && isValidId(msgId) && (
-          isAdminWriter() || (
-            isConversationOwner(convId) &&
-            request.resource.data.sender == 'customer' &&
-            request.resource.data.text is string &&
-            request.resource.data.text.size() >= 1 &&
-            request.resource.data.text.size() <= 4000
-          )
-        );
-        allow update: if isValidId(convId) && isValidId(msgId) && isAdminWriter();
-        allow delete: if isValidId(convId) && isValidId(msgId) && isSuperAdmin();
+        allow get: if isValidId(convId) && isValidId(msgId) && (isCoreAdmin() || isConversationOwner(convId));
+        allow list: if isValidId(convId) && (isCoreAdmin() || isConversationOwner(convId));
+        allow write: if false;
       }
     }
   }
 }
+
