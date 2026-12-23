@@ -9,7 +9,6 @@ import {
 import {
   collection,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -36,11 +35,6 @@ import type {
 } from '../types/offers';
 import type { ManagedGalleryAsset, SiteSettings, SupportMessage } from '../types/site';
 
-const CONFIGURED_ADMIN_EMAIL = String(
-  (import.meta.env as Record<string, string | undefined>).VITE_FIREBASE_ADMIN_EMAIL || ''
-)
-  .trim()
-  .toLowerCase();
 
 export interface FirebaseAdminIdentity {
   uid: string;
@@ -104,40 +98,19 @@ async function resolveAdminIdentityFromUser(
   const normalizedEmail = user.email.toLowerCase();
   const idToken = await user.getIdToken(forceRefreshToken);
 
-  if (CONFIGURED_ADMIN_EMAIL && normalizedEmail === CONFIGURED_ADMIN_EMAIL) {
-    return {
-      uid: user.uid,
-      email: normalizedEmail,
-      role: 'super_admin',
-      idToken,
-    };
-  }
-
-  const db = getFirebaseDb();
-  if (!db) return null;
-
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    if (!snap.exists()) return null;
-    const data = snap.data() as {
-      email?: string;
-      role?: string;
-      isActive?: boolean;
-    };
-    if (data.isActive !== true) return null;
-    if (data.role !== 'offer_admin' && data.role !== 'analyst' && data.role !== 'super_admin') return null;
-    const role: FirebaseAdminIdentity['role'] = data.role;
-
-    return {
-      uid: user.uid,
-      email: String(user.email || data.email || '').toLowerCase(),
-      role,
-      idToken,
-    };
-  } catch (err) {
-    console.warn('[FirebaseAuth] Admin profile lookup denied or failed:', err instanceof Error ? err.message : 'unknown');
-    return null;
-  }
+  // Only the server may bootstrap an admin or resolve a role.
+  const response = await fetch('/api/admin/auth/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + idToken },
+    body: JSON.stringify({ email: normalizedEmail }),
+    cache: 'no-store',
+  });
+  if (!response.ok) return null;
+  const session = await response.json();
+  if (session?.authenticated !== true || session.email !== normalizedEmail) return null;
+  const role = session.role;
+  if (role !== 'super_admin' && role !== 'offer_admin' && role !== 'analyst') return null;
+  return { uid: user.uid, email: normalizedEmail, role, idToken };
 }
 
 export async function getCurrentFirebaseAdminSession(): Promise<FirebaseAdminIdentity | null> {
