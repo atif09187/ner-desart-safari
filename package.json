@@ -11,7 +11,7 @@
     "dev": "tsx server.ts",
     "start": "node dist-server/server.mjs",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
-    "build:api": "esbuild node_modules/jwks-rsa/src/utils.js --bundle --platform=node --target=node24 --format=cjs --allow-overwrite --outfile=node_modules/jwks-rsa/src/utils.js && esbuild src/server/vercel-entry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
+    "build:api": "esbuild node_modules/jwks-rsa/src/index.js --bundle --platform=node --target=node24 --external:passport --external:@hapi/* --external:express-jwt --format=cjs --allow-overwrite --outfile=node_modules/jwks-rsa/src/index.js && esbuild src/server/vercel-entry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
     "build": "vite build && node --import tsx scripts/prerender-seo.ts && npm run build:server && npm run build:api",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server server.js api/index.mjs",
