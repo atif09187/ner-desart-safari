@@ -6358,25 +6358,34 @@ function safeGetBody(req) {
   }
   return typeof raw === "object" && !Array.isArray(raw) ? raw : {};
 }
+var warnedMissingScratchCreds = false;
 function requireScratchFirestoreDb() {
   const db = getFirebaseAdminFirestore();
   if (!db) {
     const diag = getFirebaseAdminDiagnostics();
-    console.error(
-      `[ScratchAPI] Firestore unavailable code=${diag.lastErrorCode || "unknown"} source=${diag.credentialSource} db=${diag.databaseId} projectIdConfigured=${diag.projectIdConfigured}`
-    );
     throw new ScratchServiceError(
       "Scratch reward service is temporarily unavailable because Cloud Firestore is not connected. Please verify Firebase Admin environment variables and redeploy.",
       503,
       diag.lastErrorCode || "firestore_unavailable"
     );
   }
+  warnedMissingScratchCreds = false;
   return db;
 }
 function logScratchApiError(req, endpoint, err) {
   const requestId = String(req.headers["x-vercel-id"] || "").trim() || `scr_${crypto2.randomBytes(6).toString("hex")}`;
   const errObj = err;
   const diag = getFirebaseAdminDiagnostics();
+  const isExpectedMissingCredsRead = endpoint === "/api/scratch/state" && req.method === "GET" && (errObj?.code === "missing_credentials" || diag.lastErrorCode === "missing_credentials");
+  if (isExpectedMissingCredsRead) {
+    if (!warnedMissingScratchCreds) {
+      warnedMissingScratchCreds = true;
+      console.warn(
+        `[ScratchAPI] Cloud Firestore credentials are not configured (code=missing_credentials, db=${diag.databaseId}). Returning 503 until Firebase Admin environment variables are set.`
+      );
+    }
+    return requestId;
+  }
   console.error(
     JSON.stringify({
       tag: "ScratchAPIError",

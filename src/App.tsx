@@ -4,6 +4,8 @@ import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { SiteDataProvider, useSiteData } from './context/SiteDataContext';
 import { RouteSeoUpdater } from './components/RouteSeoUpdater';
 import { ScrollManager } from './components/ScrollManager';
+import { MetaPixelTracker } from './components/MetaPixelTracker';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { WhatsAppFloat } from './components/WhatsAppFloat';
@@ -199,7 +201,9 @@ export default function App() {
         <BrowserRouter>
           <ScrollManager />
           <RouteSeoUpdater />
+          <MetaPixelTracker />
           <AppRoutes />
+          <CookieConsentBanner />
         </BrowserRouter>
       </SiteDataProvider>
     </LanguageProvider>

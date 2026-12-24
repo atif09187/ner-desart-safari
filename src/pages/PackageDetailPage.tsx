@@ -26,6 +26,8 @@ import { PackageCard } from '../components/PackageCard';
 import { OptimizedImage } from '../components/OptimizedImage';
 import { calculateBookingPrice, getActiveOffersForPackage } from '../utils/pricing-engine';
 import { useScrollReveal } from '../utils/scroll-reveal';
+import { useMarketingConsent } from '../components/MetaPixelTracker';
+import { trackMetaViewContent } from '../lib/meta-pixel';
 
 interface PackageDetailPageProps {
   pkg?: SafariPackage;
@@ -65,10 +67,24 @@ export function PackageDetailPage({ pkg: propPkg }: PackageDetailPageProps) {
   const children = smallChildrenCount;
   const childrenAges = Array.from({ length: smallChildrenCount }, () => 3);
 
+  const marketingConsent = useMarketingConsent();
+
   useEffect(() => {
     setActivePhoto(0);
     setPrivateVehicle(false);
   }, [rawPkg.id]);
+
+  useEffect(() => {
+    if (!marketingConsent || !rawPkg?.id) return;
+    trackMetaViewContent({
+      contentId: rawPkg.id,
+      contentName: rawPkg.name,
+      contentCategory: rawPkg.subCategory || rawPkg.category,
+      value: pricing.finalPrice,
+      currency: 'AED',
+      routeKey: pathname,
+    });
+  }, [marketingConsent, pathname, pricing.finalPrice, rawPkg.category, rawPkg.id, rawPkg.name, rawPkg.subCategory]);
 
   const isEveningSafari =
     rawPkg.subCategory === 'Evening Desert Safari' || rawPkg.id === 'pkg-evening-safari';

@@ -53,6 +53,11 @@ import {
   buildBookingWhatsAppUrl,
   isValidPhoneNumber,
 } from '../utils/whatsapp-booking';
+import { useMarketingConsent } from '../components/MetaPixelTracker';
+import {
+  trackMetaInitiateCheckout,
+  trackMetaLead,
+} from '../lib/meta-pixel';
 
 const BOOKING_DRAFT_STORAGE_KEY = 'ddst_booking_draft_v3';
 const BOOKING_REQUEST_KEY = 'ddst_booking_request_v1';
@@ -645,6 +650,30 @@ export function BookingPage() {
     ]
   );
 
+  const marketingConsent = useMarketingConsent();
+
+  useEffect(() => {
+    if (!marketingConsent || submittedBooking || !rawSelectedPkg?.id) return;
+    trackMetaInitiateCheckout({
+      contentIds: [rawSelectedPkg.id],
+      contentName: rawSelectedPkg.name,
+      contentCategory: rawSelectedPkg.subCategory || rawSelectedPkg.category,
+      value: pricing.finalTotalAed,
+      currency: 'AED',
+      numItems: Math.max(1, adults),
+      routeKey: '/booking',
+    });
+  }, [
+    marketingConsent,
+    submittedBooking,
+    rawSelectedPkg.id,
+    rawSelectedPkg.name,
+    rawSelectedPkg.subCategory,
+    rawSelectedPkg.category,
+    pricing.finalTotalAed,
+    adults,
+  ]);
+
   // Exactly 3 Steps:
   // Step 1: Choose Your Safari | Step 2: Customize Your Booking | Step 3: Customer & Pickup Details
   const isStep1Valid = Boolean(rawSelectedPkg && rawSelectedPkg.id);
@@ -1041,6 +1070,15 @@ export function BookingPage() {
       pickupDetails: pickupDetails.trim(),
       specialRequests: specialRequests.trim(),
       selectedAddOnNames,
+    });
+
+    trackMetaLead({
+      referenceId,
+      contentName: rawSelectedPkg.name,
+      contentCategory: rawSelectedPkg.subCategory || rawSelectedPkg.category,
+      value: confirmedPricing.finalTotalAed,
+      currency: 'AED',
+      leadType: channel === 'whatsapp_inquiry' ? 'whatsapp_inquiry' : 'booking',
     });
   };
 

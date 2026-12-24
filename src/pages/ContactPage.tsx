@@ -7,6 +7,7 @@ import { WhatsAppIcon } from '../components/WhatsAppIcon';
 import { useScrollReveal } from '../utils/scroll-reveal';
 import { SupportInquiryRecord } from '../types/offers';
 import { extractApiErrorMessage, readJsonSafe } from '../lib/safe-json';
+import { trackMetaLead } from '../lib/meta-pixel';
 
 function generateClientRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -107,6 +108,12 @@ export function ContactPage() {
       }
 
       setSubmittedInquiry(data.inquiry);
+      trackMetaLead({
+        referenceId: data.inquiry.inquiryReference,
+        contentName: 'Contact Inquiry',
+        contentCategory: 'contact',
+        leadType: 'contact_inquiry',
+      });
     } catch {
       setError('Network error while submitting your inquiry. Please try again.');
     } finally {

@@ -33,6 +33,10 @@ const LEGAL_COPY: Record<LanguageCode, Record<'privacy' | 'terms' | 'cancellatio
           heading: 'Browser Preferences & WhatsApp Coordination',
           body: 'In-progress booking selections, language preferences, and inquiry notes may be stored locally on your device for convenience. Confirmed booking summaries are sent directly to our Reservations team via WhatsApp or our booking form.',
         },
+        {
+          heading: 'Cookies & Meta Pixel (Marketing Consent)',
+          body: 'With your explicit marketing consent, we load Meta Pixel (ID 1163498373246722) to measure advertising performance and understand key actions such as viewing safari packages, starting a booking, submitting an inquiry, or clicking WhatsApp/phone contact links. Meta Pixel is not loaded if you choose Essential Only. You can update or withdraw your consent anytime via the Cookie Preferences link in the footer.',
+        },
       ],
     },
     terms: {
@@ -89,6 +93,10 @@ const LEGAL_COPY: Record<LanguageCode, Record<'privacy' | 'terms' | 'cancellatio
           heading: 'تفضيلات المتصفح والتنسيق عبر واتساب',
           body: 'قد يتم حفظ اختيارات الحجز الجارية وتفضيلات اللغة على جهازك لراحتك، بينما يتم إرسال ملخص الحجز مباشرة من قبلك إلى فريق الحجوزات عبر واتساب.',
         },
+        {
+          heading: 'ملفات تعريف الارتباط وMeta Pixel (موافقة التسويق)',
+          body: 'بموافقتك الصريحة على ملفات التسويق فقط، نقوم بتحميل Meta Pixel (المعرّف 1163498373246722) لقياس أداء الإعلانات وفهم التفاعلات مثل عرض الباقات أو بدء الحجز أو إرسال الاستفسار أو النقر على واتساب والهاتف. لا يتم تحميل Meta Pixel إذا اخترت "الأساسية فقط"، ويمكنك تغيير موافقتك في أي وقت عبر رابط "تفضيلات ملفات الارتباط" أسفل الموقع.',
+        },
       ],
     },
     terms: {
@@ -144,6 +152,10 @@ const LEGAL_COPY: Record<LanguageCode, Record<'privacy' | 'terms' | 'cancellatio
         {
           heading: 'ब्राउज़र प्राथमिकताएँ और व्हाट्सएप समन्वय',
           body: 'आपकी सुविधा के लिए बुकिंग चयन और भाषा प्राथमिकता आपके डिवाइस पर सहेजे जा सकते हैं। बुकिंग सारांश आपके द्वारा सीधे व्हाट्सएप पर हमारी आरक्षण टीम को भेजा जाता है।',
+        },
+        {
+          heading: 'कुकीज़ और Meta Pixel (मार्केटिंग सहमति)',
+          body: 'केवल आपकी स्पष्ट मार्केटिंग सहमति मिलने पर हम विज्ञापन प्रदर्शन मापने के लिए Meta Pixel (ID 1163498373246722) लोड करते हैं—जैसे पैकेज देखना, बुकिंग शुरू करना, पूछताछ भेजना या व्हाट्सएप/फ़ोन पर क्लिक करना। यदि आप "केवल आवश्यक" चुनते हैं तो Meta Pixel लोड नहीं होता। आप फ़ूटर में "कुकी प्राथमिकताएँ" लिंक से कभी भी अपनी सहमति बदल सकते हैं।',
         },
       ],
     },

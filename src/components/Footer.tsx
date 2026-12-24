@@ -7,6 +7,7 @@ import { getLocalizedPackage } from '../i18n/package-translations';
 import { WhatsAppIcon } from './WhatsAppIcon';
 import { BrandLogo } from './BrandLogo';
 import { useScrollReveal } from '../utils/scroll-reveal';
+import { openCookiePreferences } from '../lib/cookie-consent';
 
 export function Footer() {
   const { language, t } = useLanguage();
@@ -227,6 +228,17 @@ export function Footer() {
             <Link to="/cancellation-policy" className="hover:text-white transition-colors">
               {t.footer.cancellationPolicy}
             </Link>
+            <button
+              type="button"
+              onClick={openCookiePreferences}
+              className="hover:text-white transition-colors cursor-pointer"
+            >
+              {language === 'ar'
+                ? 'تفضيلات ملفات الارتباط'
+                : language === 'hi'
+                ? 'कुकी प्राथमिकताएँ'
+                : 'Cookie Preferences'}
+            </button>
           </div>
         </div>
       </div>
