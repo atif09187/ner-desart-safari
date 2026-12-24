@@ -1946,52 +1946,18 @@ export function AdminOffersPage() {
                 settings={websiteSettings}
                 onSaveSettings={handleSaveWebsiteSettings}
                 databaseStatus={{
-                  connected: databaseStatus.connected || firebaseConnectionState.connected,
+                  connected: databaseStatus.connected,
                   storageMode: databaseStatus.storageMode,
                   message: databaseStatus.message || firebaseConnectionState.message,
                 }}
                 onTestDatabase={async () => {
-                  const res = await recheckFirebaseConnection();
-                  if (adminToken) {
-                    const dbResp = await fetch('/api/admin/database/status', {
-                      headers: { Authorization: `Bearer ${adminToken}` },
-                      cache: 'no-store',
-                    }).catch(() => null);
-                    if (dbResp?.ok) {
-                      const { data: dbData } = await readJsonSafe<{
-                        storageMode?: string;
-                        firebaseConnected?: boolean;
-                      }>(dbResp);
-                      if (dbData) {
-                        const connected = Boolean(dbData.firebaseConnected);
-                        setDatabaseStatus({
-                          connected,
-                          storageMode: dbData.storageMode || (connected ? 'firestore' : 'local_fallback'),
-                          message: connected
-                            ? 'Connected to Cloud Firestore.'
-                            : 'Server Firestore is unavailable. Changes cannot be saved until the database reconnects.',
-                        });
-                        setActionMessage({
-                          type: connected || res.connected ? 'ok' : 'err',
-                          text:
-                            connected && res.connected
-                              ? 'Firebase client and server Firestore connections verified.'
-                              : connected
-                              ? 'Server connected to Cloud Firestore.'
-                              : res.connected
-                              ? 'Firebase client connected. Add FIREBASE_SERVICE_ACCOUNT_JSON on server for direct server-side Firestore sync.'
-                              : 'Firebase Firestore is currently unreachable. Changes are blocked until reconnection.',
-                        });
-                        return;
-                      }
-                    }
-                  }
-                  setActionMessage({
-                    type: res.connected ? 'ok' : 'err',
-                    text: res.connected
-                      ? 'Firebase Firestore connection verified.'
-                      : res.message || 'Firebase is currently unavailable. Please check connection and retry.',
+                  const result = await recheckFirebaseConnection();
+                  setDatabaseStatus({
+                    connected: result.connected,
+                    storageMode: result.connected ? 'firestore' : 'unavailable',
+                    message: result.message,
                   });
+                  setActionMessage({ type: result.connected ? 'ok' : 'err', text: result.message });
                 }}
                 onSyncDefaults={handleSyncDatabaseDefaults}
                 syncingDefaults={syncingDefaults}

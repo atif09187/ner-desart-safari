@@ -1913,7 +1913,7 @@ export async function validateOfferSelection(params: {
 }): Promise<OfferValidationResponse> {
   const effectivePackages = await getEffectivePackages();
   const pkg = effectivePackages.find((p) => p.id === params.packageId || p.slug === params.packageId);
-  if (!pkg) {
+  if (!pkg || pkg.isPublished === false) {
     throw new Error('Selected safari package was not found.');
   }
 
@@ -1946,13 +1946,15 @@ export async function validateOfferSelection(params: {
 
   const effectiveOffers = scratchMatch.offer ? [scratchMatch.offer, ...liveOffers] : liveOffers;
 
+  const childPricingDefaults = await getWebsiteSettings();
   const pricing = calculateBookingPrice({
     pkg,
+    childPricingDefaults,
     adults,
     children,
     childrenAges: Array.isArray(params.childrenAges) ? params.childrenAges : [],
     privateVehicle,
-    addOnIds: Array.isArray(params.addOnIds) ? params.addOnIds : [],
+    addOnIds: Array.isArray(params.addOnIds) ? [...new Set(params.addOnIds)] : [],
     offers: effectiveOffers,
     selectedOfferId: offerId,
     couponCode,
@@ -1981,11 +1983,12 @@ export async function validateOfferSelection(params: {
     .map((cand) => {
       const sim = calculateBookingPrice({
         pkg,
+        childPricingDefaults,
         adults,
         children,
         childrenAges: Array.isArray(params.childrenAges) ? params.childrenAges : [],
         privateVehicle,
-        addOnIds: Array.isArray(params.addOnIds) ? params.addOnIds : [],
+        addOnIds: Array.isArray(params.addOnIds) ? [...new Set(params.addOnIds)] : [],
         offers: [cand],
         selectedOfferId: cand.id,
         couponCode: cand.couponCode || '',
@@ -4171,6 +4174,7 @@ export async function createServerBooking(params: {
 
     const pricing = calculateBookingPrice({
       pkg,
+      childPricingDefaults: await getWebsiteSettings(),
       adults,
       children,
       childrenAges,

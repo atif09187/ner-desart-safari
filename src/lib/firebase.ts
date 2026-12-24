@@ -1,6 +1,6 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import { getFirestore, type Firestore } from 'firebase/firestore';
 import { getFirebaseClientConfig, isFirebaseClientConfigured } from './firebase-env';
 
 export { isFirebaseClientConfigured };
@@ -102,37 +102,20 @@ export async function testConnection(): Promise<{
   code: string;
   message: string;
 }> {
-  const db = getFirebaseDb();
-  if (!db) {
-    return {
-      connected: false,
-      code: 'not-configured',
-      message: 'Firebase environment variables are not configured yet.',
-    };
-  }
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    const response = await fetch('/api/health', { cache: 'no-store' });
+    const health = await response.json();
+    const connected = response.ok && health.firestoreReady === true;
+    const code = connected ? 'ok' : String(health.firestoreErrorCode ?? 'unavailable');
     return {
-      connected: true,
-      code: 'ok',
-      message: 'Connected to Cloud Firestore.',
-    };
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code || 'error')
-        : 'network-error';
-    const message =
-      code === 'unavailable'
-        ? 'Cloud Firestore is currently unreachable. Please check your connection.'
-        : code === 'permission-denied'
-          ? 'Firestore reachable, but security rules denied the probe read.'
-          : 'Unable to reach Cloud Firestore right now.';
-    return {
-      connected: false,
+      connected,
       code,
-      message,
+      message: connected ? 'Connected to Cloud Firestore.'
+        : code === '8' ? 'Firestore quota exhausted. Check Firebase usage before retrying.'
+        : 'Firestore is unavailable. Check server configuration and connectivity.',
     };
+  } catch {
+    return { connected: false, code: 'network-error', message: 'Unable to reach the database health service.' };
   }
 }
 

@@ -11,7 +11,7 @@ import { CustomSelect } from '../components/CustomSelect';
 import { useScrollReveal } from '../utils/scroll-reveal';
 import { CustomerReviewSource } from '../types/site';
 
-const REVIEWS_PER_PAGE = 6;
+const REVIEWS_PER_PAGE = 5;
 
 function generateRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
