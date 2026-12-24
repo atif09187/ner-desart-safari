@@ -151,8 +151,13 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [scratchCanScratch, setScratchCanScratch] = useState<boolean>(false);
   const [scratchRemainingToday, setScratchRemainingToday] = useState<number>(1);
   const [scratchModalOpen, setScratchModalOpen] = useState<boolean>(false);
+  const lastScratchCheckAt = useRef<number | null>(null);
 
   const refreshScratchState = useCallback(async () => {
+    const now = Date.now();
+    if (lastScratchCheckAt.current !== null && now - lastScratchCheckAt.current < 30_000) return;
+    lastScratchCheckAt.current = now;
+
     try {
       const visitorKey = getOrCreateClientVisitorKey();
       const resp = await fetch(`/api/scratch/state?visitorKey=${encodeURIComponent(visitorKey)}`, {
@@ -321,21 +326,17 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
     void Promise.all([
       refreshSiteState(),
       refreshPublicOffers(),
-      refreshScratchState(),
       refreshPublicReviews(),
     ]);
-  }, [refreshPublicOffers, refreshPublicReviews, refreshScratchState, refreshSiteState]);
+  }, [refreshPublicOffers, refreshPublicReviews, refreshSiteState]);
 
   useEffect(() => {
     if (!/^\/admin(?:\/|$)/.test(window.location.pathname)) refreshSiteData();
   }, [refreshSiteData]);
 
-  // The server owns data access. Avoid duplicate listeners and polling in admin tabs.
+  // Expire local offers and scratch claims without refreshing server data.
   useEffect(() => {
     if (/^\/admin(?:\/|$)/.test(window.location.pathname)) return;
-    const pollTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') refreshSiteData();
-    }, 180_000);
     // Precision expiry prune every 1s
     const expiryPruneTimer = window.setInterval(() => {
       const expMap = buildExpiryMap(visitorTimersRef.current);
@@ -358,9 +359,8 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
 
     return () => {
       window.clearInterval(expiryPruneTimer);
-      window.clearInterval(pollTimer);
     };
-  }, [refreshSiteData]);
+  }, []);
 
   const visitorExpiries = useMemo(() => buildExpiryMap(visitorTimers), [visitorTimers]);
 
