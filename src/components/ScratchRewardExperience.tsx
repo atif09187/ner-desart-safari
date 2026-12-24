@@ -126,11 +126,17 @@ export function ScratchRewardExperience() {
     scratchModalOpen,
     openScratchModal,
     closeScratchModal,
+    refreshScratchState,
     revealScratchReward,
   } = useSiteData();
 
   const isAdminRoute = pathname.startsWith('/admin');
   const isBookingRoute = pathname.startsWith('/booking');
+  const isScratchEntryRoute = pathname === '/' || pathname === '/packages';
+
+  useEffect(() => {
+    if (isScratchEntryRoute) void refreshScratchState();
+  }, [isScratchEntryRoute, refreshScratchState]);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [revealedInView, setRevealedInView] = useState(false);
@@ -415,9 +421,6 @@ export function ScratchRewardExperience() {
     isDrawingRef.current = true;
     lastPointRef.current = null;
 
-    if (!revealRequestedRef.current && !scratchClaim) {
-      void triggerServerReveal();
-    }
     scratchAtClientPoint(e.clientX, e.clientY);
   };
 
@@ -472,9 +475,7 @@ export function ScratchRewardExperience() {
     !scratchModalOpen &&
     !isBookingRoute &&
     ((scratchClaim && !isClaimExpired) ||
-      (scratchSettings.isEnabled &&
-        scratchCanScratch &&
-        (pathname === '/' || pathname === '/packages')));
+      (scratchSettings.isEnabled && scratchCanScratch && isScratchEntryRoute));
 
   return (
     <>
