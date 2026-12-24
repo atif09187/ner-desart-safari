@@ -1,16 +1,9 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { SAFARI_PACKAGES } from '../config/package-data';
-import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from '../lib/site-url';
+import { getRequestOrigin, isSecureRequest } from '../lib/site-url';
+import { buildRobotsTxt, buildSitemapXml } from '../seo/seo.utils';
 import { probeFirebaseFirestore } from './firebase-admin';
 import { registerOfferApiRoutes } from './offers-service';
-
-function escapeXmlAttr(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
 
 function isMalformedJsonError(err: unknown): boolean {
   return (
@@ -72,48 +65,13 @@ async function createVercelApp(): Promise<Express> {
 
   app.get('/robots.txt', (req, res) => {
     const siteUrl = getRequestOrigin(req);
-    const sitemapLine = siteUrl ? `\nSitemap: ${siteUrl}/sitemap.xml\n` : '\n';
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res
-      .type('text/plain; charset=utf-8')
-      .send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin/\nDisallow: /api/admin/\n${sitemapLine}`);
+    res.type('text/plain; charset=utf-8').send(buildRobotsTxt(siteUrl));
   });
 
   app.get('/sitemap.xml', (req, res) => {
     const siteUrl = getRequestOrigin(req);
-    const staticEntries = [
-      { path: '/', priority: '1.0' },
-      { path: '/packages', priority: '0.95' },
-      ...SAFARI_PACKAGES.map((p) => ({
-        path: p.routePath,
-        priority: p.category === 'safari' ? '0.9' : '0.85',
-      })),
-      { path: '/about', priority: '0.8' },
-      { path: '/gallery', priority: '0.8' },
-      { path: '/reviews', priority: '0.75' },
-      { path: '/faq', priority: '0.8' },
-      { path: '/contact', priority: '0.8' },
-      { path: '/support', priority: '0.75' },
-      { path: '/booking', priority: '0.9' },
-      { path: '/privacy-policy', priority: '0.4' },
-      { path: '/terms', priority: '0.4' },
-      { path: '/cancellation-policy', priority: '0.4' },
-    ];
-
-    const seen = new Set<string>();
-    const urlNodes = staticEntries
-      .filter((entry) => {
-        if (seen.has(entry.path)) return false;
-        seen.add(entry.path);
-        return true;
-      })
-      .map(
-        (entry) =>
-          `  <url><loc>${escapeXmlAttr(resolveAbsoluteSiteUrl(entry.path, siteUrl))}</loc><priority>${entry.priority}</priority></url>`
-      )
-      .join('\n');
-
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>\n`;
+    const xml = buildSitemapXml(siteUrl, SAFARI_PACKAGES);
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.type('application/xml; charset=utf-8').send(xml);
   });

@@ -1957,7 +1957,14 @@ export function AdminOffersPage() {
                     storageMode: result.connected ? 'firestore' : 'unavailable',
                     message: result.message,
                   });
-                  setActionMessage({ type: result.connected ? 'ok' : 'err', text: result.message });
+                  setActionMessage({
+                    type: result.connected ? 'ok' : 'err',
+                    text:
+                      result.message ||
+                      (result.connected
+                        ? 'Connected to Cloud Firestore.'
+                        : 'Firestore connection check failed.'),
+                  });
                 }}
                 onSyncDefaults={handleSyncDatabaseDefaults}
                 syncingDefaults={syncingDefaults}

@@ -1,6 +1,7 @@
 import { getRouteSeoMeta, type RouteSeoOptions } from './route-seo.ts';
 import { CONTACT_CONFIG } from '../config/contact-config.ts';
-import { resolveAbsoluteSiteUrl } from '../lib/site-url.ts';
+import { resolveCanonicalOrigin } from './seo.config.ts';
+import { resolveSeoImageUrl } from './seo.utils.ts';
 
 export function escapeHtmlAttr(str: string): string {
   return str
@@ -10,13 +11,28 @@ export function escapeHtmlAttr(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function upsertMetaTag(
+  html: string,
+  attr: 'name' | 'property',
+  key: string,
+  content: string
+): string {
+  const escaped = escapeHtmlAttr(content);
+  const re = new RegExp(`<meta\\s+${attr}="${key}"\\s+content="[^"]*"\\s*\\/?>`, 'i');
+  const tag = `<meta ${attr}="${key}" content="${escaped}" />`;
+  if (re.test(html)) {
+    return html.replace(re, tag);
+  }
+  return html.replace('</head>', `    ${tag}\n  </head>`);
+}
+
 export function injectRouteSeo(
   html: string,
   pathname: string,
   requestOrigin: string,
   options?: RouteSeoOptions
 ): { html: string; isNotFound: boolean } {
-  const siteUrl = requestOrigin || options?.settings?.websiteUrl || CONTACT_CONFIG.websiteUrl;
+  const siteUrl = resolveCanonicalOrigin(requestOrigin || options?.settings?.websiteUrl);
   const mergedOptions: RouteSeoOptions = {
     ...options,
     settings: {
@@ -26,8 +42,8 @@ export function injectRouteSeo(
   };
   const seo = getRouteSeoMeta(pathname, mergedOptions);
   const brandName = mergedOptions.settings?.brandName || CONTACT_CONFIG.brandName;
-  const canonicalUrl = resolveAbsoluteSiteUrl(seo.path, siteUrl);
-  const ogImageUrl = resolveAbsoluteSiteUrl(seo.ogImage, siteUrl);
+  const canonicalUrl = seo.canonicalUrl;
+  const ogImageUrl = resolveSeoImageUrl(seo.ogImage, siteUrl);
   const jsonLdScripts = seo.jsonLd
     .map(
       (schema) =>
@@ -37,64 +53,50 @@ export function injectRouteSeo(
 
   let updated = html;
   updated = updated.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(seo.title)}</title>`);
-  updated = updated.replace(
-    /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="description" content="${escapeHtmlAttr(seo.description)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="robots" content="${escapeHtmlAttr(seo.robots)}" />`
-  );
+  updated = upsertMetaTag(updated, 'name', 'description', seo.description);
+  updated = upsertMetaTag(updated, 'name', 'robots', seo.robots);
+
   if (updated.includes('<!--SEO_CANONICAL-->')) {
     updated = updated.replace(
       '<!--SEO_CANONICAL-->',
       `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`
     );
-  } else {
+  } else if (/<link\s+rel=["']canonical["'][^>]*>/i.test(updated)) {
     updated = updated.replace(
-      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
+      /<link\s+rel=["']canonical["'][^>]*>/i,
       `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`
     );
+  } else {
+    updated = updated.replace(
+      '</head>',
+      `    <link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />\n  </head>`
+    );
   }
+
+  updated = upsertMetaTag(updated, 'property', 'og:type', seo.ogType);
+  updated = upsertMetaTag(updated, 'property', 'og:site_name', brandName);
+  updated = upsertMetaTag(updated, 'property', 'og:title', seo.ogTitle);
+  updated = upsertMetaTag(updated, 'property', 'og:description', seo.ogDescription);
+  updated = upsertMetaTag(updated, 'property', 'og:url', canonicalUrl);
+  updated = upsertMetaTag(updated, 'property', 'og:image', ogImageUrl);
+  updated = upsertMetaTag(updated, 'property', 'og:image:alt', seo.ogImageAlt);
+
+  updated = upsertMetaTag(updated, 'name', 'twitter:card', 'summary_large_image');
+  updated = upsertMetaTag(updated, 'name', 'twitter:title', seo.ogTitle);
+  updated = upsertMetaTag(updated, 'name', 'twitter:description', seo.ogDescription);
+  updated = upsertMetaTag(updated, 'name', 'twitter:url', canonicalUrl);
+  updated = upsertMetaTag(updated, 'name', 'twitter:image', ogImageUrl);
+  updated = upsertMetaTag(updated, 'name', 'twitter:image:alt', seo.ogImageAlt);
+
   updated = updated.replace(
-    /<meta\s+property="og:site_name"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:site_name" content="${escapeHtmlAttr(brandName)}" />`
+    /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi,
+    ''
   );
-  updated = updated.replace(
-    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:title" content="${escapeHtmlAttr(seo.title)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:description" content="${escapeHtmlAttr(seo.description)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:title" content="${escapeHtmlAttr(seo.title)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:description" content="${escapeHtmlAttr(seo.description)}" />`
-  );
-  updated = updated.replace(
-    /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />`
-  );
-  updated = updated.replace(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '');
-  if (updated.includes('<!--SEO_JSON_LD-->')) updated = updated.replace('<!--SEO_JSON_LD-->', jsonLdScripts);
-  else updated = updated.replace('</head>', jsonLdScripts + '</head>');
-  if (!/<link\s+rel=["']canonical["']/i.test(updated)) {
-    updated = updated.replace('</head>', `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" /></head>`);
+  if (updated.includes('<!--SEO_JSON_LD-->')) {
+    updated = updated.replace('<!--SEO_JSON_LD-->', jsonLdScripts);
+  } else {
+    updated = updated.replace('</head>', `    ${jsonLdScripts}\n  </head>`);
   }
 
   return { html: updated, isNotFound: Boolean(seo.isNotFound) };
 }
-

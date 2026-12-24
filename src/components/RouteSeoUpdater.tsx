@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getRouteSeoMeta } from '../seo/route-seo';
+import { getConfiguredEnvSiteUrl, resolveCanonicalOrigin } from '../seo/seo.config';
+import { resolveSeoImageUrl } from '../seo/seo.utils';
 import { useSiteData } from '../context/SiteDataContext';
-import { normalizeOrigin } from '../lib/site-url';
 
 function setMetaTag(attr: 'name' | 'property', key: string, content: string) {
   let el = document.head.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
@@ -15,40 +16,43 @@ function setMetaTag(attr: 'name' | 'property', key: string, content: string) {
 }
 
 export function RouteSeoUpdater() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { packages, siteSettings, seoOverrides, faqs } = useSiteData();
 
   useEffect(() => {
+    const configuredOrigin = resolveCanonicalOrigin(
+      getConfiguredEnvSiteUrl() || siteSettings.websiteUrl
+    );
     const seo = getRouteSeoMeta(pathname, {
+      search,
       packages,
-      settings: siteSettings,
+      settings: {
+        ...siteSettings,
+        websiteUrl: configuredOrigin,
+      },
       seoOverrides,
       faqs,
     });
-    const siteUrl =
-      normalizeOrigin(import.meta.env.VITE_SITE_URL) ||
-      (typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin.replace(/\/+$/, '')
-        : '') ||
-      (siteSettings.websiteUrl || '').replace(/\/+$/, '');
-    const canonicalUrl = siteUrl ? `${siteUrl}${seo.path}` : seo.path;
-    const ogImageUrl = /^https?:\/\//i.test(seo.ogImage)
-      ? seo.ogImage
-      : siteUrl
-      ? `${siteUrl}${seo.ogImage.startsWith('/') ? seo.ogImage : `/${seo.ogImage}`}`
-      : seo.ogImage;
+
+    const canonicalUrl = seo.canonicalUrl;
+    const ogImageUrl = resolveSeoImageUrl(seo.ogImage, configuredOrigin);
 
     document.title = seo.title;
     setMetaTag('name', 'description', seo.description);
     setMetaTag('name', 'robots', seo.robots);
+    setMetaTag('property', 'og:type', seo.ogType);
     setMetaTag('property', 'og:site_name', siteSettings.brandName);
-    setMetaTag('property', 'og:title', seo.title);
-    setMetaTag('property', 'og:description', seo.description);
+    setMetaTag('property', 'og:title', seo.ogTitle);
+    setMetaTag('property', 'og:description', seo.ogDescription);
     setMetaTag('property', 'og:url', canonicalUrl);
     setMetaTag('property', 'og:image', ogImageUrl);
-    setMetaTag('name', 'twitter:title', seo.title);
-    setMetaTag('name', 'twitter:description', seo.description);
+    setMetaTag('property', 'og:image:alt', seo.ogImageAlt);
+    setMetaTag('name', 'twitter:card', 'summary_large_image');
+    setMetaTag('name', 'twitter:title', seo.ogTitle);
+    setMetaTag('name', 'twitter:description', seo.ogDescription);
+    setMetaTag('name', 'twitter:url', canonicalUrl);
     setMetaTag('name', 'twitter:image', ogImageUrl);
+    setMetaTag('name', 'twitter:image:alt', seo.ogImageAlt);
 
     let canonicalEl = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
     if (!canonicalEl) {
@@ -69,8 +73,7 @@ export function RouteSeoUpdater() {
       script.textContent = JSON.stringify(schema);
       document.head.appendChild(script);
     });
-  }, [pathname, packages, siteSettings, seoOverrides, faqs]);
+  }, [pathname, search, packages, siteSettings, seoOverrides, faqs]);
 
   return null;
 }
-

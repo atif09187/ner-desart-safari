@@ -4,14 +4,14 @@
   "version": "0.0.0",
   "type": "module",
   "engines": {
-    "node": "24.x",
+    "node": ">=22.0.0",
     "npm": ">=10.0.0"
   },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node dist-server/server.mjs",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
-    "build:api": "esbuild node_modules/jwks-rsa/src/index.js --bundle --platform=node --target=node24 --external:passport --external:@hapi/* --external:express-jwt --format=cjs --allow-overwrite --outfile=node_modules/jwks-rsa/src/index.js && esbuild src/server/vercel-entry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
+    "build:api": "esbuild node_modules/jwks-rsa/src/index.js --bundle --platform=node --target=node22 --external:passport --external:@hapi/* --external:express-jwt --format=cjs --allow-overwrite --outfile=node_modules/jwks-rsa/src/index.js && esbuild src/server/vercel-entry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
     "test:checkout": "node --import tsx --test tests/checkout-audit.test.ts tests/operations-audit.test.ts",
     "build": "npm run test:checkout && vite build && node --import tsx scripts/prerender-seo.ts && npm run build:server && npm run build:api",
     "preview": "vite preview",

@@ -151,15 +151,27 @@ export function SiteDataProvider({ children }: { children: ReactNode }) {
   const [scratchCanScratch, setScratchCanScratch] = useState<boolean>(false);
   const [scratchRemainingToday, setScratchRemainingToday] = useState<number>(1);
   const [scratchModalOpen, setScratchModalOpen] = useState<boolean>(false);
+  const scratchUnavailableRef = useRef<boolean>(false);
 
   const refreshScratchState = useCallback(async () => {
+    if (scratchUnavailableRef.current) return;
     try {
       const visitorKey = getOrCreateClientVisitorKey();
       const resp = await fetch(`/api/scratch/state?visitorKey=${encodeURIComponent(visitorKey)}`, {
         cache: 'no-store',
         credentials: 'same-origin',
       });
-      if (!resp.ok) { setScratchCanScratch(false); return; }
+      if (!resp.ok) {
+        setScratchCanScratch(false);
+        if (resp.status === 503) {
+          const { data: errData } = await readJsonSafe<{ code?: string }>(resp);
+          if (errData?.code === 'missing_credentials') {
+            scratchUnavailableRef.current = true;
+          }
+        }
+        return;
+      }
+      scratchUnavailableRef.current = false;
       const { data } = await readJsonSafe<ScratchPublicState>(resp);
       if (!data) return;
       if (data.settings) {

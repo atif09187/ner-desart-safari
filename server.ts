@@ -2,10 +2,11 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { escapeHtmlAttr, injectRouteSeo } from './src/seo/inject-route-seo.ts';
+import { injectRouteSeo } from './src/seo/inject-route-seo.ts';
+import { buildRobotsTxt, buildSitemapXml } from './src/seo/seo.utils.ts';
 import { CONTACT_CONFIG } from './src/config/contact-config.ts';
 import { SAFARI_PACKAGES } from './src/config/package-data.ts';
-import { getRequestOrigin, isSecureRequest, resolveAbsoluteSiteUrl } from './src/lib/site-url.ts';
+import { getRequestOrigin, isSecureRequest } from './src/lib/site-url.ts';
 import { probeFirebaseFirestore } from './src/server/firebase-admin.ts';
 import { registerOfferApiRoutes } from './src/server/offers-service.ts';
 
@@ -109,49 +110,13 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
 
   app.get('/robots.txt', (req, res) => {
     const siteUrl = getRequestOrigin(req);
-    const sitemapLine = siteUrl ? `\nSitemap: ${siteUrl}/sitemap.xml\n` : '\n';
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res
-      .type('text/plain; charset=utf-8')
-      .send(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin/\nDisallow: /api/admin/\n${sitemapLine}`);
+    res.type('text/plain; charset=utf-8').send(buildRobotsTxt(siteUrl));
   });
 
   app.get('/sitemap.xml', (req, res) => {
     const siteUrl = getRequestOrigin(req);
-
-    const staticEntries = [
-      { path: '/', priority: '1.0' },
-      { path: '/packages', priority: '0.95' },
-      ...SAFARI_PACKAGES.map((p) => ({
-        path: p.routePath,
-        priority: p.category === 'safari' ? '0.9' : '0.85',
-      })),
-      { path: '/about', priority: '0.8' },
-      { path: '/gallery', priority: '0.8' },
-      { path: '/reviews', priority: '0.75' },
-      { path: '/faq', priority: '0.8' },
-      { path: '/contact', priority: '0.8' },
-      { path: '/support', priority: '0.75' },
-      { path: '/booking', priority: '0.9' },
-      { path: '/privacy-policy', priority: '0.4' },
-      { path: '/terms', priority: '0.4' },
-      { path: '/cancellation-policy', priority: '0.4' },
-    ];
-
-    const seen = new Set<string>();
-    const urlNodes = staticEntries
-      .filter((entry) => {
-        if (seen.has(entry.path)) return false;
-        seen.add(entry.path);
-        return true;
-      })
-      .map(
-        (entry) =>
-          `  <url><loc>${escapeHtmlAttr(resolveAbsoluteSiteUrl(entry.path, siteUrl))}</loc><priority>${entry.priority}</priority></url>`
-      )
-      .join('\n');
-
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>\n`;
+    const xml = buildSitemapXml(siteUrl, SAFARI_PACKAGES);
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.type('application/xml; charset=utf-8').send(xml);
   });
@@ -184,7 +149,7 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
         const templatePath = path.resolve(__dirname, 'index.html');
         let template = fs.readFileSync(templatePath, 'utf-8');
         template = await vite.transformIndexHtml(url, template);
-        const { html: finalHtml, isNotFound } = injectRouteSeo(template, url, getRequestOrigin(req));
+        const { html: finalHtml, isNotFound } = injectRouteSeo(template, req.originalUrl, getRequestOrigin(req));
         const isAdminUrl = url === '/admin' || url.startsWith('/admin/');
         if (isNotFound || isAdminUrl) {
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
@@ -230,7 +195,7 @@ export async function createApp(options?: { serverless?: boolean }): Promise<Exp
       if (!htmlTemplate) {
         return res.status(503).type('text/plain').send('Application build not found.');
       }
-      const { html: finalHtml, isNotFound } = injectRouteSeo(htmlTemplate, url, getRequestOrigin(req));
+      const { html: finalHtml, isNotFound } = injectRouteSeo(htmlTemplate, req.originalUrl, getRequestOrigin(req));
       const isAdminUrl = url === '/admin' || url.startsWith('/admin/');
       if (isNotFound || isAdminUrl) {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');

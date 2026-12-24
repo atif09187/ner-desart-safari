@@ -2,6 +2,11 @@
 import express from "express";
 
 // src/config/image-config.ts
+var HERO_MEDIA = {
+  poster: "/src/assets/images/hero_prado_dubai_dunes_1795163664350.jpg",
+  alt: "Pearl white Toyota Land Cruiser Prado 4x4 SUV parked on sunlit crimson Lahbab sand dunes in Dubai at golden hour",
+  vehicleCaption: "Toyota Land Cruiser Prado & Nissan Patrol Desert Fleet \xB7 Lahbab Red Dunes"
+};
 var GRAD_DUNE = "linear-gradient(135deg, #24160E 0%, #A95022 50%, #F0B66B 100%)";
 var GRAD_MORNING = "linear-gradient(135deg, #1E3A5F 0%, #C68B3C 65%, #E6C79C 100%)";
 var GRAD_CAMP = "linear-gradient(135deg, #141A29 0%, #3E2B22 50%, #C68B3C 100%)";
@@ -2547,14 +2552,6 @@ function getRuntimeSiteUrl(explicitUrl) {
   const vercelProdUrl = typeof process !== "undefined" && process.env?.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.replace(/^https?:\/\//i, "")}` : void 0;
   return normalizeOrigin(explicitUrl) || normalizeOrigin(envViteSite) || normalizeOrigin(envNodeSite) || normalizeOrigin(vercelPreviewUrl) || normalizeOrigin(vercelProdUrl) || "";
 }
-function resolveAbsoluteSiteUrl(pathOrUrl, explicitOrigin) {
-  const raw = String(pathOrUrl || "").trim();
-  if (!raw) return explicitOrigin ? normalizeOrigin(explicitOrigin) : "/";
-  if (/^https?:\/\//i.test(raw)) return raw;
-  const origin = normalizeOrigin(explicitOrigin) || getRuntimeSiteUrl();
-  const normalizedPath = raw.startsWith("/") ? raw : `/${raw}`;
-  return origin ? `${origin}${normalizedPath}` : normalizedPath;
-}
 function isSecureRequest(req) {
   const forwardedProto = req.headers?.["x-forwarded-proto"];
   const protoRaw = Array.isArray(forwardedProto) ? forwardedProto[0] : typeof forwardedProto === "string" ? forwardedProto.split(",")[0] : void 0;
@@ -2577,6 +2574,1155 @@ function getRequestOrigin(req) {
     return `${proto}://${host}`;
   }
   return getRuntimeSiteUrl();
+}
+
+// src/seo/categories.seo.ts
+var CATEGORIES_SEO_REGISTRY = [
+  {
+    categoryId: "cat-morning",
+    filterParam: "morning",
+    routePath: "/packages?category=morning",
+    title: "Morning Desert Safari Dubai \u2013 Red Dunes & Quad Tours",
+    description: "Compare Morning Desert Safari Dubai tours with Lahbab red dune bashing, sandboarding, camel trekking, or quad biking and early hotel pickup from 7:30 AM.",
+    primaryKeyword: "Morning Desert Safari Dubai",
+    secondaryKeywords: [
+      "Red Dunes Safari Dubai",
+      "Morning Dune Bashing Dubai",
+      "Morning Quad Biking Dubai",
+      "Camel Trekking Dubai"
+    ],
+    longTailKeywords: [
+      "best morning desert safari Dubai with hotel pickup",
+      "4 hour morning desert safari Lahbab red dunes",
+      "morning desert safari with camel ride or quad bike"
+    ],
+    ogImage: IMAGE_ASSETS.morningSandboard.src,
+    ogImageAlt: IMAGE_ASSETS.morningSandboard.alt,
+    canonicalPath: "/packages?category=morning",
+    robots: "index, follow",
+    breadcrumbName: "Morning Safari",
+    includeInSitemap: true,
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    categoryId: "cat-evening",
+    filterParam: "evening",
+    routePath: "/packages?category=evening",
+    title: "Evening Desert Safari Dubai \u2013 BBQ Dinner & Live Shows",
+    description: "Explore Evening Desert Safari Dubai packages featuring Lahbab sunset dune bashing, camel rides, BBQ buffet dinner, live shows, VIP seating, and quad upgrades.",
+    primaryKeyword: "Evening Desert Safari Dubai",
+    secondaryKeywords: [
+      "Evening Desert Safari with BBQ Dinner",
+      "VIP Desert Safari Dubai",
+      "Red Dunes Safari Dubai",
+      "Dubai Desert Safari Deals"
+    ],
+    longTailKeywords: [
+      "evening desert safari Dubai with BBQ dinner and live shows",
+      "sunset 4x4 dune bashing in Lahbab Dubai with pickup",
+      "VIP evening desert safari Dubai sofa seating and drinks"
+    ],
+    ogImage: IMAGE_ASSETS.eveningSunset.src,
+    ogImageAlt: IMAGE_ASSETS.eveningSunset.alt,
+    canonicalPath: "/packages?category=evening",
+    robots: "index, follow",
+    breadcrumbName: "Evening Safari",
+    includeInSitemap: true,
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    categoryId: "cat-private",
+    filterParam: "private",
+    routePath: "/packages?category=private",
+    title: "Private Desert Safari Dubai \u2013 Exclusive 4x4 Tours",
+    description: "Book a Private Desert Safari Dubai in a dedicated 4x4 SUV for up to 6 guests. Choose Private Dune Bashing, BBQ Dinner camp access, or all-inclusive luxury.",
+    primaryKeyword: "Private Desert Safari Dubai",
+    secondaryKeywords: [
+      "Luxury Desert Safari Dubai",
+      "Dubai Desert Safari for Couples",
+      "Dubai Family Desert Safari",
+      "Private 4x4 Dune Bashing"
+    ],
+    longTailKeywords: [
+      "private 4x4 desert safari Dubai for families up to 6 guests",
+      "private desert safari Dubai with BBQ dinner and hotel pickup",
+      "all inclusive luxury private desert safari Dubai for couples"
+    ],
+    ogImage: IMAGE_ASSETS.heroDunes.src,
+    ogImageAlt: IMAGE_ASSETS.heroDunes.alt,
+    canonicalPath: "/packages?category=private",
+    robots: "index, follow",
+    breadcrumbName: "Private Safari",
+    includeInSitemap: true,
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    categoryId: "cat-buggy",
+    filterParam: "buggy",
+    routePath: "/packages?category=buggy",
+    title: "Dubai Dune Buggy Tours \u2013 2-Seater Self-Drive Rides",
+    description: "Drive a roll-caged 2-seater dune buggy across Dubai\u2019s Lahbab red dunes with hotel transfers, sandboarding, guide support, and optional evening BBQ dinner.",
+    primaryKeyword: "Dubai Dune Buggy Adventure",
+    secondaryKeywords: [
+      "2-Seater Dune Buggy Dubai",
+      "Self-Drive Buggy Dubai",
+      "Red Dunes Buggy Tour"
+    ],
+    longTailKeywords: [
+      "2 seater dune buggy tour Lahbab red dunes Dubai",
+      "evening desert safari with 2 seater dune buggy Dubai",
+      "guided dune buggy ride Dubai with hotel pickup"
+    ],
+    ogImage: IMAGE_ASSETS.duneBuggyHero.src,
+    ogImageAlt: IMAGE_ASSETS.duneBuggyHero.alt,
+    canonicalPath: "/packages?category=buggy",
+    robots: "index, follow",
+    breadcrumbName: "Dune Buggy",
+    includeInSitemap: true,
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    categoryId: "cat-experience",
+    filterParam: "experience",
+    routePath: "/packages?category=experience",
+    title: "Dubai Desert Activities \u2013 Quad, Buggy, Camel & Sand",
+    description: "Browse standalone desert adventures in Dubai: open-dune quad biking, 2-seater dune buggies, guided camel riding treks, and morning or sunset sandboarding.",
+    primaryKeyword: "Desert Activities Dubai",
+    secondaryKeywords: [
+      "Quad Biking Dubai",
+      "Dubai Dune Buggy Adventure",
+      "Camel Riding Dubai",
+      "Sandboarding Dubai"
+    ],
+    longTailKeywords: [
+      "standalone desert activities in Dubai with hotel transfer",
+      "quad biking and dune buggy rides Lahbab desert Dubai"
+    ],
+    ogImage: IMAGE_ASSETS.quadSolo.src,
+    ogImageAlt: IMAGE_ASSETS.quadSolo.alt,
+    canonicalPath: "/packages?category=experience",
+    robots: "index, follow",
+    breadcrumbName: "Desert Experiences",
+    includeInSitemap: true,
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  }
+];
+var CATEGORIES_SEO_BY_PARAM = Object.fromEntries(CATEGORIES_SEO_REGISTRY.map((entry) => [entry.filterParam, entry]));
+
+// src/seo/packages.seo.ts
+var PACKAGES_SEO_REGISTRY = [
+  {
+    packageId: "pkg-evening-safari",
+    slug: "evening-desert-safari",
+    routePath: "/evening-safari",
+    categoryId: "cat-evening",
+    title: "Evening Desert Safari Dubai & BBQ Dinner \u2013 AED {price}",
+    description: "Book Evening Desert Safari Dubai at AED {price}. Enjoy Lahbab red dune bashing, free hotel pickup, camel ride, sandboarding, BBQ buffet dinner & live shows.",
+    primaryKeyword: "Evening Desert Safari with BBQ Dinner",
+    secondaryKeywords: [
+      "Evening Desert Safari Dubai",
+      "Red Dunes Safari Dubai",
+      "Dubai Desert Safari with Hotel Pickup",
+      "Desert Safari Dubai"
+    ],
+    longTailKeywords: [
+      "evening desert safari Dubai Lahbab red dunes BBQ buffet",
+      "shared 4x4 evening desert safari with belly dance and fire show",
+      "evening desert safari Dubai free hotel pickup and camel ride"
+    ],
+    ogImage: "/src/assets/images/evening-desert-safari-dubai-lahbab-red-dunes-bbq.jpg",
+    ogImageAlt: "4x4 Land Cruiser dune bashing across Lahbab red dunes on an Evening Desert Safari Dubai with BBQ Dinner",
+    canonicalPath: "/evening-safari",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-vip-safari",
+    slug: "vip-evening-desert-safari",
+    routePath: "/vip-safari",
+    categoryId: "cat-evening",
+    title: "VIP Evening Desert Safari Dubai \u2013 AED {price}",
+    description: "Reserve VIP Evening Desert Safari Dubai at AED {price}. Includes VIP camp sofa seating, unlimited drinks, Lahbab dune bashing, camel ride & BBQ dinner shows.",
+    primaryKeyword: "VIP Desert Safari Dubai",
+    secondaryKeywords: [
+      "Evening Desert Safari Dubai",
+      "Evening Desert Safari with BBQ Dinner",
+      "Luxury Desert Safari Dubai",
+      "Dubai Desert Safari Booking"
+    ],
+    longTailKeywords: [
+      "VIP evening desert safari Dubai sofa seating and BBQ buffet",
+      "VIP desert safari Dubai unlimited drinks and live entertainment",
+      "red dunes VIP desert safari Dubai with hotel pickup"
+    ],
+    ogImage: "/src/assets/images/vip-evening-desert-safari-dubai-camp-bbq-dinner.jpg",
+    ogImageAlt: "VIP evening desert safari camp BBQ dinner and sofa seating in Dubai",
+    canonicalPath: "/vip-safari",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-evening-quad-safari",
+    slug: "evening-desert-safari-quad-bike",
+    routePath: "/evening-safari-quad-bike",
+    categoryId: "cat-evening",
+    title: "Evening Desert Safari with Quad Bike \u2013 AED {price}",
+    description: "Book Evening Desert Safari with Quad Bike Dubai at AED {price}. Includes 30-min self-drive ATV ride, Lahbab dune bashing, hotel pickup, camel ride & BBQ.",
+    primaryKeyword: "Evening Desert Safari with Quad Bike Dubai",
+    secondaryKeywords: [
+      "Quad Biking Dubai",
+      "Evening Desert Safari Dubai",
+      "Red Dunes Safari Dubai",
+      "Dubai Desert Safari Deals"
+    ],
+    longTailKeywords: [
+      "evening desert safari Dubai with 30 minute quad bike ride",
+      "Lahbab red dunes BBQ dinner and ATV quad bike tour Dubai",
+      "Dubai desert safari quad bike combo with hotel pickup"
+    ],
+    ogImage: "/src/assets/images/evening-desert-safari-dubai-quad-bike-atv-dunes.jpg",
+    ogImageAlt: "Self-drive quad bike ATV adventure on Dubai red dunes during evening desert safari",
+    canonicalPath: "/evening-safari-quad-bike",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-vip-evening-quad-safari",
+    slug: "vip-evening-desert-safari-quad-bike",
+    routePath: "/vip-evening-safari-quad-bike",
+    categoryId: "cat-evening",
+    title: "VIP Evening Safari with Quad Bike Dubai \u2013 AED {price}",
+    description: "Book VIP Evening Safari with Quad Bike Dubai at AED {price}. Combines VIP camp sofa seating, unlimited drinks, 30-min self-drive quad ride & BBQ dinner.",
+    primaryKeyword: "VIP Desert Safari with Quad Bike Dubai",
+    secondaryKeywords: [
+      "VIP Desert Safari Dubai",
+      "Quad Biking Dubai",
+      "Evening Desert Safari with BBQ Dinner",
+      "Luxury Desert Safari Dubai"
+    ],
+    longTailKeywords: [
+      "VIP evening desert safari Dubai with 30 minute quad bike",
+      "VIP desert camp sofa seating plus ATV quad ride Dubai",
+      "Dubai evening quad bike VIP safari with BBQ and live shows"
+    ],
+    ogImage: "/src/assets/images/vip-evening-desert-safari-quad-bike-luxury-camp.jpg",
+    ogImageAlt: "VIP evening desert safari camp in Dubai with quad bike adventure experience",
+    canonicalPath: "/vip-evening-safari-quad-bike",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-evening-buggy-2seater",
+    slug: "evening-desert-safari-dune-buggy",
+    routePath: "/evening-safari-dune-buggy",
+    categoryId: "cat-buggy",
+    title: "Evening Safari & 2-Seater Dune Buggy \u2013 AED {price}",
+    description: "Book Evening Safari with 2-Seater Dune Buggy Dubai at AED {price} for 2 guests. Includes self-drive buggy, 4x4 hotel pickup, camel ride & BBQ dinner.",
+    primaryKeyword: "Evening Desert Safari with Dune Buggy Dubai",
+    secondaryKeywords: [
+      "Dubai Dune Buggy Adventure",
+      "Dubai Desert Safari for Couples",
+      "Evening Desert Safari Dubai",
+      "Red Dunes Safari Dubai"
+    ],
+    longTailKeywords: [
+      "2 seater dune buggy evening desert safari Dubai with BBQ",
+      "couples dune buggy adventure Lahbab red dunes Dubai",
+      "self drive dune buggy safari Dubai with hotel pickup"
+    ],
+    ogImage: "/src/assets/images/evening-desert-safari-2-seater-dune-buggy-dubai.jpg",
+    ogImageAlt: "2-seater dune buggy adventure on an evening desert safari in Dubai with BBQ dinner",
+    canonicalPath: "/evening-safari-dune-buggy",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-morning-safari",
+    slug: "morning-desert-safari",
+    routePath: "/morning-safari",
+    categoryId: "cat-morning",
+    title: "Morning Desert Safari Dubai \u2013 AED {price} | Red Dunes",
+    description: "Book Morning Desert Safari Dubai at AED {price} (was {originalPrice}). Includes 30-min Lahbab dune bashing, sandboarding, high dune photos & 4x4 hotel pickup.",
+    primaryKeyword: "Morning Desert Safari Dubai",
+    secondaryKeywords: [
+      "Red Dunes Safari Dubai",
+      "Dubai Desert Safari with Hotel Pickup",
+      "Dubai Family Desert Safari",
+      "Desert Safari Dubai"
+    ],
+    longTailKeywords: [
+      "morning desert safari Lahbab red dunes 4 hours Dubai",
+      "morning 4x4 dune bashing and sandboarding Dubai pickup",
+      "best morning desert safari Dubai for short stays"
+    ],
+    ogImage: "/src/assets/images/lahbab_morning_ridges_1795701634076.jpg",
+    ogImageAlt: "Sweeping untouched Lahbab red sand dune ridges on a Morning Desert Safari in Dubai",
+    canonicalPath: "/morning-safari",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-morning-camel-safari",
+    slug: "morning-desert-safari-camel-trekking",
+    routePath: "/morning-safari-camel-trekking",
+    categoryId: "cat-morning",
+    title: "Morning Safari & Camel Trekking Dubai \u2013 AED {price}",
+    description: "Book Morning Desert Safari with Camel Trekking Dubai at AED {price}. Enjoy a guided camel trek, Lahbab 4x4 dune bashing, sandboarding & hotel pickup.",
+    primaryKeyword: "Morning Desert Safari with Camel Trekking Dubai",
+    secondaryKeywords: [
+      "Morning Desert Safari Dubai",
+      "Dubai Family Desert Safari",
+      "Red Dunes Safari Dubai",
+      "Camel Trekking Dubai"
+    ],
+    longTailKeywords: [
+      "morning desert safari Dubai with extended camel trekking",
+      "family morning camel ride and dune bashing Lahbab Dubai"
+    ],
+    ogImage: "/src/assets/images/morning_camel_trek_1795701728133.jpg",
+    ogImageAlt: "Morning camel trekking caravan crossing sunlit Dubai desert dunes",
+    canonicalPath: "/morning-safari-camel-trekking",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-morning-quad-safari",
+    slug: "morning-desert-safari-quad-bike",
+    routePath: "/morning-safari-quad-bike",
+    categoryId: "cat-morning",
+    title: "Morning Safari with Quad Bike Dubai \u2013 AED {price}",
+    description: "Book Morning Desert Safari with Quad Bike Dubai at AED {price}. Includes 30-min self-drive ATV ride, safety helmet, 4x4 dune bashing, camel ride & pickup.",
+    primaryKeyword: "Morning Desert Safari with Quad Bike Dubai",
+    secondaryKeywords: [
+      "Morning Desert Safari Dubai",
+      "Quad Biking Dubai",
+      "Red Dunes Safari Dubai",
+      "Dubai Desert Safari Booking"
+    ],
+    longTailKeywords: [
+      "morning desert safari Dubai with 30 minute quad bike ride",
+      "self drive ATV quad biking morning Lahbab dunes Dubai"
+    ],
+    ogImage: "/src/assets/images/quad_bike_solo_1795701637891.jpg",
+    ogImageAlt: "Rider on a self-drive quad bike across red desert dunes during morning safari in Dubai",
+    canonicalPath: "/morning-safari-quad-bike",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-overnight-safari",
+    slug: "overnight-desert-safari",
+    routePath: "/overnight-safari",
+    categoryId: "cat-evening",
+    title: "Overnight Desert Safari Dubai & Camp \u2013 AED {price}",
+    description: "Book an Overnight Desert Safari in Dubai from AED {price}. Includes dune bashing, BBQ dinner, campfire, tent stay under desert stars & sunrise breakfast.",
+    primaryKeyword: "Overnight Desert Safari Dubai",
+    secondaryKeywords: [
+      "Dubai Desert Safari for Couples",
+      "Evening Desert Safari with BBQ Dinner",
+      "Desert Camping Dubai",
+      "Dubai Desert Safari Tours"
+    ],
+    longTailKeywords: [
+      "overnight desert safari Dubai tent camp and sunrise breakfast",
+      "stargazing overnight desert camp with BBQ dinner Dubai"
+    ],
+    ogImage: "/src/assets/images/safari_overnight_camp_1795090757663.jpg",
+    ogImageAlt: "Bedouin-inspired overnight desert camp in Dubai lit by lanterns under stars",
+    canonicalPath: "/overnight-safari",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-private-dune-bashing",
+    slug: "private-dune-bashing",
+    routePath: "/private-dune-bashing",
+    categoryId: "cat-private",
+    title: "Private Dune Bashing Dubai \u2013 AED {price} (Up to 6)",
+    description: "Book Private Dune Bashing Dubai at AED {price} per 4x4 vehicle (up to 6 guests). Includes Lahbab red dunes, sandboarding, camel ride & sunset photo stop.",
+    primaryKeyword: "Private Dune Bashing Dubai",
+    secondaryKeywords: [
+      "Private Desert Safari Dubai",
+      "Dubai Family Desert Safari",
+      "Dubai Desert Safari for Couples",
+      "Red Dunes Safari Dubai"
+    ],
+    longTailKeywords: [
+      "private 4x4 dune bashing Dubai up to 6 guests per vehicle",
+      "4 hour private Lahbab red dunes tour with hotel pickup"
+    ],
+    ogImage: "/src/assets/images/private_dune_bashing_1795159992174.jpg",
+    ogImageAlt: "Private 4x4 SUV dune bashing across Lahbab red sand dunes in Dubai",
+    canonicalPath: "/private-dune-bashing",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-private-bbq-safari",
+    slug: "private-desert-safari-bbq-dinner",
+    routePath: "/private-desert-safari-bbq-dinner",
+    categoryId: "cat-private",
+    title: "Private Desert Safari & BBQ Dinner \u2013 AED {price}",
+    description: "Book Private Desert Safari with BBQ Dinner Dubai at AED {price} per vehicle (up to 6 guests). Private 4x4 pickup, Lahbab dune bashing, live BBQ & shows.",
+    primaryKeyword: "Private Desert Safari with BBQ Dinner Dubai",
+    secondaryKeywords: [
+      "Private Desert Safari Dubai",
+      "Evening Desert Safari with BBQ Dinner",
+      "Dubai Family Desert Safari",
+      "Dubai Desert Safari for Couples"
+    ],
+    longTailKeywords: [
+      "private 4x4 evening desert safari Dubai with BBQ dinner",
+      "private desert safari for families up to 6 guests Dubai"
+    ],
+    ogImage: "/src/assets/images/private_bbq_hero_1795161969241.jpg",
+    ogImageAlt: "Private Nissan Patrol 4x4 at Lahbab red dunes overlooking a lantern-lit desert BBQ camp",
+    canonicalPath: "/private-desert-safari-bbq-dinner",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-luxury-private-safari",
+    slug: "luxury-private-desert-safari",
+    routePath: "/luxury-private-desert-safari",
+    categoryId: "cat-private",
+    title: "Luxury Private Desert Safari Dubai \u2013 AED {price}",
+    description: "Book Luxury Private All-Inclusive Desert Safari Dubai at AED {price} per vehicle (up to 6 guests): 2 quad bikes, falcon photo, VIP sofa, shisha & BBQ.",
+    primaryKeyword: "Luxury Desert Safari Dubai",
+    secondaryKeywords: [
+      "Private Desert Safari Dubai",
+      "VIP Desert Safari Dubai",
+      "Dubai Desert Safari for Couples",
+      "Dubai Desert Safari with Hotel Pickup"
+    ],
+    longTailKeywords: [
+      "all inclusive luxury private desert safari Dubai up to 6 guests",
+      "private luxury safari with 2 quad bikes falcon photo and VIP sofa"
+    ],
+    ogImage: "/src/assets/images/luxury_private_safari_1795159991912.jpg",
+    ogImageAlt: "Luxury private all-inclusive desert safari VIP sofa seating and 4x4 SUV at twilight in Dubai",
+    canonicalPath: "/luxury-private-desert-safari",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "pkg-premium-safari",
+    slug: "premium-desert-safari",
+    routePath: "/premium-safari",
+    categoryId: "cat-evening",
+    title: "Premium Desert Safari Dubai & Heritage Camp \u2013 AED {price}",
+    description: "Reserve Premium Desert Safari Dubai at AED {price} with extended Lahbab dune bashing, falcon photo encounter, artisan camp seating & gourmet BBQ dinner.",
+    primaryKeyword: "Premium Desert Safari Dubai",
+    secondaryKeywords: [
+      "Luxury Desert Safari Dubai",
+      "Evening Desert Safari with BBQ Dinner",
+      "Red Dunes Safari Dubai",
+      "Dubai Desert Safari Tours"
+    ],
+    longTailKeywords: [
+      "premium heritage camp desert safari Dubai with falcon encounter",
+      "extended Lahbab red dune bashing and gourmet BBQ Dubai"
+    ],
+    ogImage: "/src/assets/images/falcon_sunset_perch_1795701788220.jpg",
+    ogImageAlt: "Arabian falcon perched against golden sunset dunes during Premium Desert Safari Dubai",
+    canonicalPath: "/premium-safari",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "exp-quad-biking",
+    slug: "quad-biking",
+    routePath: "/quad-biking",
+    categoryId: "cat-experience",
+    title: "Quad Biking Dubai \u2013 Red Dune Tours | AED {price}",
+    description: "Ride guided 350cc\u2013450cc quad bikes across Dubai\u2019s red sand dunes from AED {price}. Includes safety gear, trail marshals & morning or afternoon slots.",
+    primaryKeyword: "Quad Biking Dubai",
+    secondaryKeywords: [
+      "Red Dunes Quad Bike Dubai",
+      "Desert ATV Tour Dubai",
+      "Dubai Desert Safari Booking"
+    ],
+    longTailKeywords: [
+      "60 minute guided quad biking across Lahbab red dunes Dubai",
+      "350cc 450cc desert quad bike ride Dubai with safety gear"
+    ],
+    ogImage: "/src/assets/images/safari_quad_buggy_1795090718710.jpg",
+    ogImageAlt: "Quad bike kicking up fine red desert sand in Dubai afternoon sun",
+    canonicalPath: "/quad-biking",
+    robots: "index, follow",
+    schemaTypes: ["Service", "Product"],
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "exp-dune-buggy",
+    slug: "dune-buggy",
+    routePath: "/dune-buggy",
+    categoryId: "cat-buggy",
+    title: "2-Seater Dune Buggy Dubai \u2013 AED {price} (2 Guests)",
+    description: "Book 2-Seater Dune Buggy Dubai at AED {price} per buggy (2 people). Includes 4x4 hotel pickup, roll-caged buggy drive, lead guide vehicle & sandboarding.",
+    primaryKeyword: "Dubai Dune Buggy Adventure",
+    secondaryKeywords: [
+      "2-Seater Dune Buggy Dubai",
+      "Red Dunes Safari Dubai",
+      "Dubai Desert Safari for Couples"
+    ],
+    longTailKeywords: [
+      "2 seater roll caged dune buggy ride Dubai for two people",
+      "Lahbab red dunes dune buggy tour with 4x4 hotel pickup"
+    ],
+    ogImage: "/src/assets/images/buggy_2seater_hero_1795162764234.jpg",
+    ogImageAlt: "Sporty 2-seater roll-caged desert dune buggy carving crimson Lahbab dunes in Dubai",
+    canonicalPath: "/dune-buggy",
+    robots: "index, follow",
+    schemaTypes: ["Service", "TouristTrip", "Product"],
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "exp-camel-riding",
+    slug: "camel-riding",
+    routePath: "/camel-riding",
+    categoryId: "cat-experience",
+    title: "Camel Riding Dubai \u2013 45-Min Desert Trek | AED {price}",
+    description: "Enjoy a peaceful 45-minute guided camel ride across Dubai\u2019s desert dunes at AED {price} with hotel transfers, dates & traditional Arabic coffee.",
+    primaryKeyword: "Camel Riding Dubai",
+    secondaryKeywords: [
+      "Desert Camel Trek Dubai",
+      "Dubai Family Desert Safari",
+      "Dubai Desert Safari Tours"
+    ],
+    longTailKeywords: [
+      "45 minute guided camel caravan trek Dubai with hotel pickup",
+      "desert camel ride with Arabic coffee and dates Dubai"
+    ],
+    ogImage: "/src/assets/images/safari_camel_caravan_1795090718569.jpg",
+    ogImageAlt: "Guided camel caravan trekking along a sunlit desert dune ridge in Dubai",
+    canonicalPath: "/camel-riding",
+    robots: "index, follow",
+    schemaTypes: ["Service", "Product"],
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    packageId: "exp-sandboarding",
+    slug: "sandboarding",
+    routePath: "/sandboarding",
+    categoryId: "cat-experience",
+    title: "Sandboarding Dubai \u2013 Red Dune Session | AED {price}",
+    description: "Carve smooth red dunes in Dubai from AED {price} with waxed sandboards, 4x4 desert access, beginner coaching & morning or sunset departure slots.",
+    primaryKeyword: "Sandboarding Dubai",
+    secondaryKeywords: [
+      "Red Dunes Sandboarding Dubai",
+      "Dubai Family Desert Safari",
+      "Morning Desert Safari Dubai"
+    ],
+    longTailKeywords: [
+      "red dune sandboarding Dubai with beginner coaching and transfer",
+      "morning or sunset sandboarding experience in Dubai desert"
+    ],
+    ogImage: "/src/assets/images/safari_morning_sandboard_1795090753747.jpg",
+    ogImageAlt: "Traveler sandboarding down untouched red morning desert dunes in Dubai",
+    canonicalPath: "/sandboarding",
+    robots: "index, follow",
+    schemaTypes: ["Service", "Product"],
+    sitemapPriority: "0.85",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  }
+];
+var PACKAGES_SEO_BY_ID = Object.fromEntries(
+  PACKAGES_SEO_REGISTRY.map((entry) => [entry.packageId, entry])
+);
+var PACKAGES_SEO_BY_PATH = Object.fromEntries(
+  PACKAGES_SEO_REGISTRY.map((entry) => [entry.routePath, entry])
+);
+
+// src/seo/pages.seo.ts
+var PAGES_SEO_REGISTRY = [
+  {
+    pageId: "page-home",
+    routePath: "/",
+    title: "Dubai Desert Safari Tours \u2013 Red Dunes & BBQ Camp",
+    description: "Book Lahbab red dune bashing, morning & evening desert safaris, quad bikes, dune buggies, and VIP BBQ camps in Dubai with free hotel pickup since 2017.",
+    primaryKeyword: "Desert Safari Dubai",
+    secondaryKeywords: [
+      "Dubai Desert Safari Tours",
+      "Red Dunes Safari Dubai",
+      "Evening Desert Safari Dubai",
+      "Dubai Desert Safari with Hotel Pickup"
+    ],
+    longTailKeywords: [
+      "best Lahbab red dunes desert safari in Dubai",
+      "Dubai desert safari tours with BBQ dinner and pickup",
+      "family friendly desert safari Dubai booking online",
+      "morning and evening desert safari packages Dubai"
+    ],
+    ogTitle: "Dubai Desert Safari Tours \u2013 Red Dunes & BBQ Camp",
+    ogDescription: "Explore Lahbab red dunes, 4x4 dune bashing, camel trekking, sandboarding, quad biking, and lantern-lit desert BBQ camps in Dubai.",
+    ogImage: HERO_MEDIA.poster,
+    ogImageAlt: HERO_MEDIA.alt,
+    canonicalPath: "/",
+    robots: "index, follow",
+    schemaType: "WebPage",
+    breadcrumbName: "Home",
+    includeInSitemap: true,
+    sitemapPriority: "1.0",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-packages",
+    routePath: "/packages",
+    title: "Dubai Desert Safari Packages \u2013 Morning, Evening & VIP",
+    description: "Compare Dubai desert safari packages in AED: Evening BBQ from AED {eveningAed}, Morning Red Dunes from AED {morningAed}, Private 4x4 tours, and Dune Buggies.",
+    primaryKeyword: "Dubai Desert Safari Packages",
+    secondaryKeywords: [
+      "Dubai Desert Safari Deals",
+      "Evening Desert Safari Dubai",
+      "Morning Desert Safari Dubai",
+      "Private Desert Safari Dubai",
+      "Luxury Desert Safari Dubai"
+    ],
+    longTailKeywords: [
+      "compare Dubai desert safari prices in AED",
+      "best Dubai desert safari packages for families and couples",
+      "Dubai desert safari packages with quad bike and buggy"
+    ],
+    ogTitle: "Compare Dubai Desert Safari Packages & Prices in AED",
+    ogDescription: "Browse Morning, Evening, VIP, Overnight, Private 4x4, Quad Bike, and 2-Seater Dune Buggy desert tours across Dubai\u2019s Lahbab red dunes.",
+    ogImage: IMAGE_ASSETS.eveningSunset.src,
+    ogImageAlt: IMAGE_ASSETS.eveningSunset.alt,
+    canonicalPath: "/packages",
+    robots: "index, follow",
+    schemaType: "CollectionPage",
+    breadcrumbName: "Safari Packages",
+    includeInSitemap: true,
+    sitemapPriority: "0.95",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-about",
+    routePath: "/about",
+    title: "About Us \u2013 Licensed Dubai Desert Safari Operators",
+    description: "Operating in Dubai since 2017 with licensed 4x4 off-road drivers, roll-cage vehicle safety checks, reliable hotel pickups, and Arabian camp hospitality.",
+    primaryKeyword: "Dubai Desert Safari Operators",
+    secondaryKeywords: [
+      "Dubai Desert Safari Tours",
+      "Licensed 4x4 Safari Drivers Dubai",
+      "Lahbab Desert Safety Standards"
+    ],
+    longTailKeywords: [
+      "licensed desert safari tour operator in Dubai since 2017",
+      "safe family friendly 4x4 desert safari fleet Dubai"
+    ],
+    ogImage: IMAGE_ASSETS.landCruiserConvoy?.src || "/src/assets/images/land_cruiser_convoy_1795701636277.jpg",
+    ogImageAlt: "Convoy of white Toyota Land Cruiser 4x4 safari SUVs crossing golden Dubai desert dunes",
+    canonicalPath: "/about",
+    robots: "index, follow",
+    schemaType: "AboutPage",
+    breadcrumbName: "About Us",
+    includeInSitemap: true,
+    sitemapPriority: "0.8",
+    changefreq: "monthly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-gallery",
+    routePath: "/gallery",
+    title: "Dubai Desert Safari Gallery \u2013 Dunes, 4x4s & Camps",
+    description: "Browse photos of Lahbab red dunes, sunset 4x4 dune bashing, camel caravans, quad bike trails, sandboarding slopes, and lantern-lit Arabian desert camps.",
+    primaryKeyword: "Dubai Desert Safari Photos",
+    secondaryKeywords: [
+      "Lahbab Red Dunes Gallery",
+      "Dubai Desert Camp Photos",
+      "Red Dunes Safari Dubai"
+    ],
+    longTailKeywords: [
+      "real sunset photos of Dubai red dune desert safari",
+      "Arabian desert camp BBQ and Tanura show photos Dubai"
+    ],
+    ogImage: IMAGE_ASSETS.camelSilhouette.src,
+    ogImageAlt: IMAGE_ASSETS.camelSilhouette.alt,
+    canonicalPath: "/gallery",
+    robots: "index, follow",
+    schemaType: "CollectionPage",
+    breadcrumbName: "Gallery",
+    includeInSitemap: true,
+    sitemapPriority: "0.8",
+    changefreq: "monthly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-reviews",
+    routePath: "/reviews",
+    title: "Guest Reviews \u2013 Dubai Desert Safari Tours",
+    description: "Read guest reviews and trip feedback for our Morning, Evening, Private 4x4, Dune Buggy, and Overnight Dubai desert safari experiences, or share your own.",
+    primaryKeyword: "Dubai Desert Safari Reviews",
+    secondaryKeywords: [
+      "Dubai Desert Safari Guest Feedback",
+      "Evening Desert Safari Reviews Dubai",
+      "Private Desert Safari Feedback"
+    ],
+    longTailKeywords: [
+      "guest feedback for Lahbab red dunes desert safari Dubai",
+      "real traveler stories Dubai desert safari BBQ camp"
+    ],
+    ogImage: IMAGE_ASSETS.bbqFeast.src,
+    ogImageAlt: IMAGE_ASSETS.bbqFeast.alt,
+    canonicalPath: "/reviews",
+    robots: "index, follow",
+    schemaType: "CollectionPage",
+    breadcrumbName: "Reviews",
+    includeInSitemap: true,
+    sitemapPriority: "0.75",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-faq",
+    routePath: "/faq",
+    title: "Dubai Desert Safari FAQ \u2013 Pickup, Dress Code & Safety",
+    description: "Find answers on Dubai hotel pickup windows, what to wear, vegetarian BBQ dinner options, quad bike age limits, health rules, and 24-hour free rescheduling.",
+    primaryKeyword: "Dubai Desert Safari FAQ",
+    secondaryKeywords: [
+      "Desert Safari Dubai Pickup Time",
+      "Desert Safari Dress Code Dubai",
+      "Quad Bike Age Limit Dubai"
+    ],
+    longTailKeywords: [
+      "what to wear for evening desert safari in Dubai",
+      "does Dubai desert safari include vegetarian BBQ food",
+      "can pregnant guests or infants join dune bashing Dubai"
+    ],
+    ogImage: IMAGE_ASSETS.heroDunes.src,
+    ogImageAlt: IMAGE_ASSETS.heroDunes.alt,
+    canonicalPath: "/faq",
+    robots: "index, follow",
+    schemaType: "FAQPage",
+    breadcrumbName: "FAQ",
+    includeInSitemap: true,
+    sitemapPriority: "0.8",
+    changefreq: "monthly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-contact",
+    routePath: "/contact",
+    title: "Contact Dubai Desert Safari Tours \u2013 WhatsApp & Email",
+    description: "Reach our Dubai reservations team by WhatsApp, phone, or email for private 4x4 charters, group safari bookings, dietary requests, and hotel pickup timing.",
+    primaryKeyword: "Contact Dubai Desert Safari",
+    secondaryKeywords: [
+      "Dubai Desert Safari WhatsApp Booking",
+      "Dubai Safari Reservations Team",
+      "Private 4x4 Charter Dubai"
+    ],
+    longTailKeywords: [
+      "Dubai desert safari group booking contact WhatsApp",
+      "ask about hotel pickup window for Dubai desert safari"
+    ],
+    ogImage: IMAGE_ASSETS.pradoHero.src,
+    ogImageAlt: IMAGE_ASSETS.pradoHero.alt,
+    canonicalPath: "/contact",
+    robots: "index, follow",
+    schemaType: "ContactPage",
+    breadcrumbName: "Contact Us",
+    includeInSitemap: true,
+    sitemapPriority: "0.8",
+    changefreq: "monthly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-support",
+    routePath: "/support",
+    title: "Live Support \u2013 Dubai Desert Safari Tours",
+    description: "Chat with our Dubai desert safari support desk for help choosing a tour package, confirming hotel pickup locations, dietary notes, or booking questions.",
+    primaryKeyword: "Dubai Desert Safari Support",
+    secondaryKeywords: [
+      "Dubai Safari Live Help",
+      "Desert Safari Pickup Assistance"
+    ],
+    longTailKeywords: [
+      "live chat help for Dubai desert safari reservation"
+    ],
+    ogImage: HERO_MEDIA.poster,
+    ogImageAlt: HERO_MEDIA.alt,
+    canonicalPath: "/support",
+    robots: "index, follow",
+    schemaType: "ContactPage",
+    breadcrumbName: "Support",
+    includeInSitemap: true,
+    sitemapPriority: "0.7",
+    changefreq: "monthly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-booking",
+    routePath: "/booking",
+    title: "Book Dubai Desert Safari Online \u2013 Instant AED Pricing",
+    description: "Reserve your Dubai desert safari in simple guided steps: select your tour package, travel date, guest count, and pickup location with transparent AED pricing.",
+    primaryKeyword: "Dubai Desert Safari Booking",
+    secondaryKeywords: [
+      "Book Desert Safari Dubai Online",
+      "Dubai Desert Safari with Hotel Pickup",
+      "Desert Safari AED Calculator"
+    ],
+    longTailKeywords: [
+      "reserve Lahbab red dunes safari Dubai with WhatsApp confirmation",
+      "instant AED price estimate for Dubai desert safari"
+    ],
+    ogImage: IMAGE_ASSETS.eveningSunset.src,
+    ogImageAlt: IMAGE_ASSETS.eveningSunset.alt,
+    canonicalPath: "/booking",
+    robots: "index, follow",
+    schemaType: "WebPage",
+    breadcrumbName: "Booking",
+    includeInSitemap: true,
+    sitemapPriority: "0.9",
+    changefreq: "weekly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-privacy",
+    routePath: "/privacy-policy",
+    title: "Privacy Policy \u2013 Dubai Desert Safari Tours",
+    description: "Learn how {brand} collects, secures, and uses guest contact and pickup details strictly for desert safari bookings and support.",
+    primaryKeyword: "Dubai Desert Safari Privacy Policy",
+    secondaryKeywords: ["Guest Data Privacy", "Safari Booking Privacy"],
+    longTailKeywords: ["how Dubai Desert Safari Tours protects booking data"],
+    ogImage: HERO_MEDIA.poster,
+    ogImageAlt: HERO_MEDIA.alt,
+    canonicalPath: "/privacy-policy",
+    robots: "index, follow",
+    schemaType: "WebPage",
+    breadcrumbName: "Privacy Policy",
+    includeInSitemap: true,
+    sitemapPriority: "0.4",
+    changefreq: "yearly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-terms",
+    routePath: "/terms",
+    title: "Terms & Conditions \u2013 Dubai Desert Safari Tours",
+    description: "Review booking terms, health and safety guidelines, shared 4x4 pickup windows, and age rules for quad bikes and dune buggies on our Dubai desert safaris.",
+    primaryKeyword: "Dubai Desert Safari Terms",
+    secondaryKeywords: ["Safari Safety Rules Dubai", "Quad Bike Rules Dubai"],
+    longTailKeywords: ["Dubai desert safari terms and health advisories"],
+    ogImage: HERO_MEDIA.poster,
+    ogImageAlt: HERO_MEDIA.alt,
+    canonicalPath: "/terms",
+    robots: "index, follow",
+    schemaType: "WebPage",
+    breadcrumbName: "Terms & Conditions",
+    includeInSitemap: true,
+    sitemapPriority: "0.4",
+    changefreq: "yearly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-cancellation",
+    routePath: "/cancellation-policy",
+    title: "Cancellation Policy \u2013 Dubai Desert Safari Tours",
+    description: "Understand our 24-hour free cancellation and rescheduling policy, weather safety adjustments, and departure rules for all Dubai desert safari bookings.",
+    primaryKeyword: "Dubai Desert Safari Cancellation Policy",
+    secondaryKeywords: ["Free Rescheduling Dubai Safari", "Safari Refund Guidelines"],
+    longTailKeywords: ["24 hour cancellation and rescheduling for Dubai desert safari"],
+    ogImage: HERO_MEDIA.poster,
+    ogImageAlt: HERO_MEDIA.alt,
+    canonicalPath: "/cancellation-policy",
+    robots: "index, follow",
+    schemaType: "WebPage",
+    breadcrumbName: "Cancellation Policy",
+    includeInSitemap: true,
+    sitemapPriority: "0.4",
+    changefreq: "yearly",
+    lastModified: "2026-12-24"
+  },
+  {
+    pageId: "page-admin",
+    routePath: "/admin",
+    title: "Admin Portal \u2013 Dubai Desert Safari Tours",
+    description: "Restricted administration portal.",
+    primaryKeyword: "admin",
+    secondaryKeywords: [],
+    longTailKeywords: [],
+    ogImage: HERO_MEDIA.poster,
+    ogImageAlt: HERO_MEDIA.alt,
+    canonicalPath: "/admin",
+    robots: "noindex, nofollow",
+    schemaType: "WebPage",
+    breadcrumbName: "Admin",
+    includeInSitemap: false,
+    sitemapPriority: "0.0",
+    changefreq: "never",
+    lastModified: "2026-12-24"
+  }
+];
+var PAGES_SEO_BY_PATH = Object.fromEntries(
+  PAGES_SEO_REGISTRY.map((entry) => [entry.routePath, entry])
+);
+
+// src/config/contact-config.ts
+var envGoogleVerification = typeof import.meta !== "undefined" && import.meta.env?.VITE_GOOGLE_SITE_VERIFICATION || "";
+var CONTACT_CONFIG = {
+  brandName: BUSINESS_CONFIG.brandName || BUSINESS_CONFIG.businessName,
+  businessName: BUSINESS_CONFIG.businessName,
+  shortBrandName: BUSINESS_CONFIG.shortBrandName,
+  tagline: BUSINESS_CONFIG.tagline,
+  websiteUrl: getRuntimeSiteUrl(BUSINESS_CONFIG.websiteUrl),
+  whatsappNumber: getCleanWhatsAppNumber(BUSINESS_CONFIG.whatsappNumber),
+  whatsappDisplay: BUSINESS_CONFIG.whatsappDisplay,
+  whatsappDefaultMessage: BUSINESS_CONFIG.whatsappDefaultMessage,
+  businessEmail: BUSINESS_CONFIG.businessEmail,
+  phoneNumber: BUSINESS_CONFIG.phoneNumber,
+  phoneDisplay: BUSINESS_CONFIG.phoneDisplay,
+  bookingContactName: BUSINESS_CONFIG.bookingContactName,
+  businessAddress: BUSINESS_CONFIG.businessAddress || BUSINESS_CONFIG.locationLabel,
+  locationLabel: BUSINESS_CONFIG.locationLabel || BUSINESS_CONFIG.businessAddress,
+  operatingHours: BUSINESS_CONFIG.operatingHours,
+  googleSiteVerification: envGoogleVerification || BUSINESS_CONFIG.googleSiteVerification || "",
+  googleReviewUrl: BUSINESS_CONFIG.googleReviewUrl || "",
+  socialLinks: {
+    ...BUSINESS_CONFIG.socialLinks
+  }
+};
+
+// src/seo/seo.config.ts
+var SEO_CONFIG = {
+  officialDomain: "https://www.red-desertsarai.com",
+  siteName: CONTACT_CONFIG.brandName,
+  ogLocale: "en_AE",
+  language: "en",
+  defaultOgImage: HERO_MEDIA.poster,
+  defaultOgImageAlt: HERO_MEDIA.alt,
+  targetMarkets: [
+    "Dubai, UAE",
+    "United Arab Emirates",
+    "United Kingdom",
+    "United States",
+    "Europe",
+    "GCC Countries"
+  ],
+  excludedRoutePrefixes: ["/admin", "/api"],
+  sensitiveQueryParams: [
+    "ref",
+    "booking",
+    "bookingref",
+    "booking_ref",
+    "confirmation",
+    "receipt",
+    "order",
+    "token",
+    "session"
+  ],
+  trackingQueryParams: [
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "fbclid",
+    "gclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "ttclid",
+    "ref_src"
+  ],
+  indexablePackageCategoryParams: ["morning", "evening", "private", "buggy", "experience"],
+  titleMaxLength: 60,
+  descriptionMinLength: 120,
+  descriptionMaxLength: 160,
+  defaultLastModified: "2026-12-24",
+  robotsDisallowPaths: ["/admin", "/admin/", "/api/admin/", "/api/"]
+};
+function resolveCanonicalOrigin(explicitOrigin) {
+  const candidate = normalizeOrigin(explicitOrigin);
+  if (candidate && candidate.startsWith("https://")) {
+    try {
+      const host = new URL(candidate).hostname.toLowerCase();
+      const isLocalOrPreview = host === "localhost" || host === "127.0.0.1" || host.endsWith(".vercel.app") || host.endsWith(".local");
+      if (!isLocalOrPreview) {
+        return candidate;
+      }
+    } catch {
+    }
+  }
+  return SEO_CONFIG.officialDomain;
+}
+
+// src/seo/seo.utils.ts
+function escapeXml(str) {
+  return String(str || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&apos;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function parseRouteAndSearch(rawPathname, rawSearch) {
+  const [pathPart, inlineQuery] = String(rawPathname || "/").split("?");
+  const combinedQuery = rawSearch ? rawSearch.replace(/^\?/, "") : inlineQuery || "";
+  const searchParams = new URLSearchParams(combinedQuery);
+  let normalized = (pathPart || "/").trim().toLowerCase();
+  if (!normalized.startsWith("/")) normalized = `/${normalized}`;
+  if (normalized === "/" || normalized === "/index.html") {
+    return { cleanPath: "/", searchParams, categoryParam: null };
+  }
+  normalized = normalized.replace(/\/+$/, "").replace(/\.html$/, "").replace(/^\/pages(?=\/|$)/, "");
+  if (!normalized) normalized = "/";
+  if (normalized === "/2-seater-dune-buggy") {
+    normalized = "/dune-buggy";
+  } else if (normalized === "/private-safari") {
+    normalized = "/packages";
+    if (!searchParams.get("category")) {
+      searchParams.set("category", "private");
+    }
+  }
+  const rawCategory = (searchParams.get("category") || "").trim().toLowerCase();
+  const categoryParam = normalized === "/packages" && SEO_CONFIG.indexablePackageCategoryParams.includes(rawCategory) ? rawCategory : null;
+  return { cleanPath: normalized, searchParams, categoryParam };
+}
+function isSensitiveRouteOrQuery(cleanPath, searchParams) {
+  if (SEO_CONFIG.excludedRoutePrefixes.some(
+    (prefix) => cleanPath === prefix || cleanPath.startsWith(`${prefix}/`)
+  )) {
+    return true;
+  }
+  if (!searchParams) return false;
+  for (const key of searchParams.keys()) {
+    const normalizedKey = key.toLowerCase();
+    if (SEO_CONFIG.sensitiveQueryParams.includes(normalizedKey)) {
+      return true;
+    }
+  }
+  return false;
+}
+function normalizeCanonicalUrl(routePath, origin, categoryParam) {
+  const safeOrigin = resolveCanonicalOrigin(origin);
+  const { cleanPath } = parseRouteAndSearch(routePath);
+  if (cleanPath === "/packages" && categoryParam && CATEGORIES_SEO_BY_PARAM[categoryParam]) {
+    return `${safeOrigin}/packages?category=${encodeURIComponent(categoryParam)}`;
+  }
+  return `${safeOrigin}${cleanPath === "/" ? "/" : cleanPath}`;
+}
+function isPackageIndexable(pkg) {
+  if (!pkg) return false;
+  if (pkg.isPublished === false) return false;
+  if (!pkg.routePath && !pkg.slug) return false;
+  const { cleanPath } = parseRouteAndSearch(pkg.routePath || `/${pkg.slug}`);
+  if (isSensitiveRouteOrQuery(cleanPath)) return false;
+  return cleanPath !== "/";
+}
+function buildSitemapEntries(origin, packages = SAFARI_PACKAGES) {
+  const safeOrigin = resolveCanonicalOrigin(origin);
+  const seenLocs = /* @__PURE__ */ new Set();
+  const entries = [];
+  const pushEntry = (path2, priority, changefreq, lastmod) => {
+    const loc = path2.includes("?category=") ? `${safeOrigin}${path2}` : normalizeCanonicalUrl(path2, safeOrigin);
+    if (seenLocs.has(loc)) return;
+    seenLocs.add(loc);
+    entries.push({ loc, path: path2, lastmod, changefreq, priority });
+  };
+  for (const page of PAGES_SEO_REGISTRY) {
+    if (!page.includeInSitemap || page.robots !== "index, follow") continue;
+    pushEntry(page.canonicalPath, page.sitemapPriority, page.changefreq, page.lastModified);
+  }
+  for (const category of CATEGORIES_SEO_REGISTRY) {
+    if (!category.includeInSitemap || category.robots !== "index, follow") continue;
+    pushEntry(
+      category.canonicalPath,
+      category.sitemapPriority,
+      category.changefreq,
+      category.lastModified
+    );
+  }
+  for (const pkg of packages) {
+    if (!isPackageIndexable(pkg)) continue;
+    const manual = PACKAGES_SEO_BY_ID[pkg.id] || PACKAGES_SEO_BY_PATH[pkg.routePath];
+    const path2 = manual?.canonicalPath || parseRouteAndSearch(pkg.routePath || `/${pkg.slug}`).cleanPath;
+    const priority = manual?.sitemapPriority || (pkg.category === "safari" ? "0.9" : "0.85");
+    const changefreq = manual?.changefreq || "weekly";
+    const lastmod = manual?.lastModified || (pkg.updatedAt && /^\d{4}-\d{2}-\d{2}/.test(pkg.updatedAt) ? pkg.updatedAt.slice(0, 10) : SEO_CONFIG.defaultLastModified);
+    pushEntry(path2, priority, changefreq, lastmod);
+  }
+  return entries;
+}
+function buildSitemapXml(origin, packages = SAFARI_PACKAGES) {
+  const entries = buildSitemapEntries(origin, packages);
+  const urlNodes = entries.map(
+    (entry) => `  <url>
+    <loc>${escapeXml(entry.loc)}</loc>
+    <lastmod>${escapeXml(entry.lastmod)}</lastmod>
+    <changefreq>${escapeXml(entry.changefreq)}</changefreq>
+    <priority>${escapeXml(entry.priority)}</priority>
+  </url>`
+  ).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urlNodes}
+</urlset>
+`;
+}
+function buildRobotsTxt(origin) {
+  const safeOrigin = resolveCanonicalOrigin(origin);
+  const disallowLines = SEO_CONFIG.robotsDisallowPaths.map((path2) => `Disallow: ${path2}`).join("\n");
+  return `User-agent: *
+Allow: /
+${disallowLines}
+
+Sitemap: ${safeOrigin}/sitemap.xml
+`;
 }
 
 // src/server/firebase-admin.ts
@@ -2844,7 +3990,7 @@ var VALID_ROLES = /* @__PURE__ */ new Set([
   "offer_admin",
   "analyst"
 ]);
-async function verifyFirebaseAdminToken(idToken) {
+async function verifyFirebaseAdminToken(idToken, onUnavailable) {
   if (!idToken || idToken.split(".").length !== 3) {
     return null;
   }
@@ -2877,6 +4023,8 @@ async function verifyFirebaseAdminToken(idToken) {
     if (!VALID_ROLES.has(role)) return null;
     return { uid: decoded.uid, email, role, emailVerified: true };
   } catch (err) {
+    const code = String(err?.code ?? "");
+    if (["8", "14", "4", "RESOURCE_EXHAUSTED", "UNAVAILABLE"].includes(code)) onUnavailable?.();
     console.warn(
       "[FirebaseAdmin] verifyIdToken failed:",
       err instanceof Error ? err.message : "unknown"
@@ -2884,37 +4032,61 @@ async function verifyFirebaseAdminToken(idToken) {
     return null;
   }
 }
+function getMediaApp() {
+  return getFirebaseAdminFirestore() ? cachedFirestoreApp : null;
+}
 
 // src/server/offers-service.ts
 import crypto2 from "crypto";
+
+// src/server/admin-media.ts
+import { randomUUID } from "node:crypto";
+import { getStorage } from "firebase-admin/storage";
+function configuredBucket() {
+  const project = process.env.FIREBASE_PROJECT_ID?.trim();
+  const bucket = process.env.FIREBASE_STORAGE_BUCKET?.trim();
+  if (process.env.MEDIA_UPLOADS_ENABLED !== "true" || !project || !bucket) return null;
+  return [project + ".firebasestorage.app", project + ".appspot.com"].includes(bucket) ? bucket : null;
+}
+function uploadsConfigured() {
+  return Boolean(configuredBucket());
+}
+async function uploadAdminImage(req, res) {
+  const name = configuredBucket();
+  if (!name) return res.status(503).json({ error: "Storage is not enabled. Use a hosted image URL." });
+  const { folder, image } = req.body ?? {};
+  if (!["gallery", "offers", "banners"].includes(folder) || typeof image !== "string" || !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) {
+    return res.status(400).json({ error: "Expected an optimized WebP image." });
+  }
+  const bytes = Buffer.from(image.split(",")[1], "base64");
+  if (bytes.length < 30 || bytes.length > 7e5 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString("ascii", 8, 12) !== "WEBP" || !["VP8 ", "VP8L", "VP8X"].includes(bytes.toString("ascii", 12, 16))) {
+    return res.status(400).json({ error: "Invalid WebP or image larger than 700 KB." });
+  }
+  try {
+    const app = getMediaApp();
+    if (!app) throw new Error("Storage configuration missing");
+    const file = getStorage(app).bucket(name).file(folder + "/" + randomUUID() + ".webp");
+    const token = randomUUID();
+    await file.save(bytes, {
+      resumable: false,
+      preconditionOpts: { ifGenerationMatch: 0 },
+      metadata: {
+        contentType: "image/webp",
+        cacheControl: "public,max-age=31536000,immutable",
+        metadata: { firebaseStorageDownloadTokens: token }
+      }
+    });
+    const url = "https://firebasestorage.googleapis.com/v0/b/" + name + "/o/" + encodeURIComponent(file.name) + "?alt=media&token=" + token;
+    return res.status(201).json({ url });
+  } catch {
+    return res.status(503).json({ error: "Upload failed. Check bucket access or use a hosted image URL." });
+  }
+}
+
+// src/server/offers-service.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "fs";
 import path from "path";
-
-// src/config/contact-config.ts
-var envGoogleVerification = typeof import.meta !== "undefined" && import.meta.env?.VITE_GOOGLE_SITE_VERIFICATION || "";
-var CONTACT_CONFIG = {
-  brandName: BUSINESS_CONFIG.brandName || BUSINESS_CONFIG.businessName,
-  businessName: BUSINESS_CONFIG.businessName,
-  shortBrandName: BUSINESS_CONFIG.shortBrandName,
-  tagline: BUSINESS_CONFIG.tagline,
-  websiteUrl: getRuntimeSiteUrl(BUSINESS_CONFIG.websiteUrl),
-  whatsappNumber: getCleanWhatsAppNumber(BUSINESS_CONFIG.whatsappNumber),
-  whatsappDisplay: BUSINESS_CONFIG.whatsappDisplay,
-  whatsappDefaultMessage: BUSINESS_CONFIG.whatsappDefaultMessage,
-  businessEmail: BUSINESS_CONFIG.businessEmail,
-  phoneNumber: BUSINESS_CONFIG.phoneNumber,
-  phoneDisplay: BUSINESS_CONFIG.phoneDisplay,
-  bookingContactName: BUSINESS_CONFIG.bookingContactName,
-  businessAddress: BUSINESS_CONFIG.businessAddress || BUSINESS_CONFIG.locationLabel,
-  locationLabel: BUSINESS_CONFIG.locationLabel || BUSINESS_CONFIG.businessAddress,
-  operatingHours: BUSINESS_CONFIG.operatingHours,
-  googleSiteVerification: envGoogleVerification || BUSINESS_CONFIG.googleSiteVerification || "",
-  googleReviewUrl: BUSINESS_CONFIG.googleReviewUrl || "",
-  socialLinks: {
-    ...BUSINESS_CONFIG.socialLinks
-  }
-};
 
 // src/config/website-config.ts
 var morningRate = resolvePackagePriceConfig("pkg-morning-safari", {
@@ -3897,8 +5069,8 @@ async function getScratchAdminOverviewFromFirestore(db, defaultSettings, default
   const [settingsSnap, rewardsSnap, redemptionsSnap, claimsTodaySnap] = await Promise.all([
     db.collection("scratch_settings").doc("default").get(),
     db.collection("scratch_rewards").get(),
-    db.collection("scratch_redemptions").limit(100).get(),
-    db.collection("scratch_claims").where("dubaiDate", "==", dubaiDate).get()
+    db.collection("scratch_redemptions").orderBy("redeemedAt", "desc").limit(100).get(),
+    db.collection("scratch_claims").where("dubaiDate", "==", dubaiDate).count().get()
   ]);
   const settings = normalizeScratchSettings(
     settingsSnap.exists ? settingsSnap.data() : null,
@@ -3919,13 +5091,13 @@ async function getScratchAdminOverviewFromFirestore(db, defaultSettings, default
     settings,
     rewards,
     redemptions,
-    claimsCountToday: claimsTodaySnap.size,
+    claimsCountToday: claimsTodaySnap.data().count,
     dubaiDate
   };
 }
 
 // src/server/firestore-store.ts
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID as randomUUID2 } from "node:crypto";
 var FirestorePersistenceError = class extends Error {
   constructor(message = "Unable to save changes to Cloud Firestore. Please try again.") {
     super(message);
@@ -4284,7 +5456,7 @@ async function commitFirestoreOps(db, ops, expectedRevision, additionalWrites) {
   const count = ops.reduce((n, op) => n + op.upserts.length + op.deletes.length, 0);
   if (count > 450) throw new FirestorePersistenceError("Too many changes for one operation. Please use smaller batches.");
   const ref = db.collection("server_state").doc("store");
-  const revision = randomUUID();
+  const revision = randomUUID2();
   await db.runTransaction(async (tx) => {
     const current = (await tx.get(ref)).data()?.revision ?? null;
     if (current !== expectedRevision) throw new FirestoreStoreConflictError();
@@ -4434,8 +5606,10 @@ function normalizeFirestoreValue(value) {
   }
   return value;
 }
-async function hydrateStoreFromFirestore(db, defaults) {
+async function hydrateStoreFromFirestore(db, defaults, publicOnly = false) {
   const fetchCollection = async (name) => {
+    if (name === "scratch_claims" || name === "scratch_redemptions") return [];
+    if (publicOnly && !["packages", "gallery", "testimonials", "offers", "reviews"].includes(name)) return [];
     const snap = await db.collection(name).get();
     return snap.docs.map((d) => ({ ...normalizeFirestoreValue(d.data()), id: d.id }));
   };
@@ -4854,9 +6028,9 @@ function calculateBookingPrice(input) {
       couponStatus = "invalid";
     }
   }
-  if (!appliedOffer && selectedOfferId) {
+  if (!cleanCoupon && !appliedOffer && selectedOfferId) {
     const matched = offers.find(
-      (o) => o.id === selectedOfferId && isOfferEligibleForPackage(
+      (o) => o.id === selectedOfferId && !o.couponCode?.trim() && isOfferEligibleForPackage(
         o,
         pkg.id,
         effectiveAdults,
@@ -4869,7 +6043,7 @@ function calculateBookingPrice(input) {
     );
     if (matched) appliedOffer = matched;
   }
-  if (!appliedOffer) {
+  if (!cleanCoupon && !appliedOffer) {
     const autoCandidates = offers.filter(
       (o) => (!o.couponCode || o.couponCode.trim() === "") && o.autoApply !== false && isOfferEligibleForPackage(
         o,
@@ -5124,6 +6298,8 @@ var pendingStore = null;
 var mutationContext = new AsyncLocalStorage();
 var storeRevision = null;
 var lastRefreshMs = 0;
+var lastRevisionCheck = 0;
+var quotaRetryAt = 0;
 var allowLocalStore = () => !process.env.VERCEL && process.env.NODE_ENV !== "production" && process.env.ALLOW_LOCAL_JSON_STORE === "true";
 var pendingBroadcast = false;
 var lastHydratedAt = null;
@@ -5348,6 +6524,7 @@ function withStoreLock(fn, additionalWrites) {
             throw new FirestorePersistenceError("Database could not save this request. Please try again.");
           }
           committedStore = pendingStore;
+          publicUntil = 0;
           if (additionalWrites) lastRefreshMs = 0;
         }
         if (pendingBroadcast) emitOffersUpdatedEvent();
@@ -5600,12 +6777,17 @@ async function refreshStore(forceRefresh = false) {
   }
   if (!db) throw new FirestorePersistenceError("Database is temporarily unavailable. Please try again.");
   try {
+    const now = Date.now();
+    if (now < quotaRetryAt) throw new FirestorePersistenceError("Database is temporarily unavailable. Please try again.");
+    const warm = committedStore && firestoreAdminInstance === db && lastRefreshMs > 0;
+    if (!forceRefresh && warm && now - lastRevisionCheck < 3e3) return { storageMode, lastHydratedAt };
     const current = await readStoreRevision(db);
-    if (!forceRefresh && committedStore && firestoreAdminInstance === db && current === storeRevision && Date.now() - lastRefreshMs < 3e4) {
+    lastRevisionCheck = now;
+    if (!forceRefresh && committedStore && firestoreAdminInstance === db && current === storeRevision && Date.now() - lastRefreshMs < 6e5) {
       return { storageMode, lastHydratedAt };
     }
     for (let attempt = 0; attempt < 3; attempt++) {
-      const before = await readStoreRevision(db);
+      const before = attempt === 0 ? current : await readStoreRevision(db);
       const defaults = buildDefaultStore();
       const { state, missingDefaults } = await hydrateStoreFromFirestore(db, defaults);
       const after = await readStoreRevision(db);
@@ -5625,6 +6807,7 @@ async function refreshStore(forceRefresh = false) {
     throw new FirestoreStoreConflictError();
   } catch (err) {
     lastRefreshMs = 0;
+    if (Number(err?.code) === 8) quotaRetryAt = Date.now() + 6e4;
     console.error("[Persistence] Firestore refresh failed:", err?.code || "unavailable");
     if (err instanceof FirestorePersistenceError) throw err;
     throw new FirestorePersistenceError("Database is temporarily unavailable. Please try again.");
@@ -5633,7 +6816,24 @@ async function refreshStore(forceRefresh = false) {
 function initializePersistenceStore(forceRefresh = false) {
   return enqueueStore(() => refreshStore(forceRefresh));
 }
+var publicContext = new AsyncLocalStorage();
+var publicRead;
+var publicUntil = 0;
+async function publicSnapshot(db) {
+  if (publicRead && Date.now() < publicUntil) return publicRead;
+  if (Date.now() < quotaRetryAt) throw new Error("Database unavailable");
+  const defaults = buildDefaultStore();
+  publicUntil = Date.now() + 3e4;
+  publicRead = hydrateStoreFromFirestore(db, defaults, true).then(({ state }) => ({ ...state, adminCredential: null })).catch((error) => {
+    publicUntil = 0;
+    if (Number(error?.code) === 8) quotaRetryAt = Date.now() + 6e4;
+    throw error;
+  });
+  return publicRead;
+}
 function readLocalStore() {
+  const view = publicContext.getStore();
+  if (view && !mutationContext.getStore()) return safeDeepClone(view);
   if (storageMode === "firestore" && committedStore) {
     return safeDeepClone(mutationContext.getStore() && pendingStore ? pendingStore : committedStore);
   }
@@ -6322,14 +7522,16 @@ async function getScratchAdminOverview() {
 async function validateOfferSelection(params) {
   const effectivePackages = await getEffectivePackages();
   const pkg = effectivePackages.find((p) => p.id === params.packageId || p.slug === params.packageId);
-  if (!pkg) {
+  if (!pkg || pkg.isPublished === false) {
     throw new Error("Selected safari package was not found.");
   }
+  assertBookingQuantities(params.adults, params.children, 0, params.privateVehicle);
   const adults = Math.max(1, Math.floor(Number(params.adults) || 1));
   const children = Math.max(0, Math.floor(Number(params.children) || 0));
   const travelDate = params.travelDate && /^\d{4}-\d{2}-\d{2}$/.test(params.travelDate) ? params.travelDate : getDubaiDateIso();
   const privateVehicle = Boolean(params.privateVehicle);
-  const couponCode = (params.couponCode || "").trim().toUpperCase();
+  const couponCode = String(params.couponCode || "").trim().toUpperCase();
+  if (couponCode.length > 128) throw new Error("Invalid coupon code.");
   const offerId = params.offerId || null;
   const visitorTimers = params.visitorKey ? await getOrCreateVisitorOfferTimers(params.visitorKey) : {};
   const visitorExpiries = timersToExpiryMap(visitorTimers);
@@ -6339,13 +7541,15 @@ async function validateOfferSelection(params) {
   );
   const scratchMatch = couponCode ? await resolveScratchCouponMatch(couponCode, params.visitorKey) : { offer: null, claim: null, reward: null, errorReason: null };
   const effectiveOffers = scratchMatch.offer ? [scratchMatch.offer, ...liveOffers] : liveOffers;
+  const childPricingDefaults = await getWebsiteSettings();
   const pricing = calculateBookingPrice({
     pkg,
+    childPricingDefaults,
     adults,
     children,
     childrenAges: Array.isArray(params.childrenAges) ? params.childrenAges : [],
     privateVehicle,
-    addOnIds: Array.isArray(params.addOnIds) ? params.addOnIds : [],
+    addOnIds: Array.isArray(params.addOnIds) ? [...new Set(params.addOnIds)] : [],
     offers: effectiveOffers,
     selectedOfferId: offerId,
     couponCode,
@@ -6367,11 +7571,12 @@ async function validateOfferSelection(params) {
   }).map((cand) => {
     const sim = calculateBookingPrice({
       pkg,
+      childPricingDefaults,
       adults,
       children,
       childrenAges: Array.isArray(params.childrenAges) ? params.childrenAges : [],
       privateVehicle,
-      addOnIds: Array.isArray(params.addOnIds) ? params.addOnIds : [],
+      addOnIds: Array.isArray(params.addOnIds) ? [...new Set(params.addOnIds)] : [],
       offers: [cand],
       selectedOfferId: cand.id,
       couponCode: cand.couponCode || "",
@@ -6752,7 +7957,9 @@ async function authenticateAdminRequest(req) {
   const token = match[1].trim();
   if (!token || isAdminBearerTokenRevoked(token)) return null;
   if (isFirebaseTokenVerificationConfigured()) {
-    const fbAdmin = await verifyFirebaseAdminToken(token);
+    const fbAdmin = await verifyFirebaseAdminToken(token, () => {
+      if (!req.res?.headersSent) req.res?.status(503).json({ error: "Firestore temporarily unavailable." });
+    });
     if (fbAdmin) {
       return {
         id: fbAdmin.uid,
@@ -6781,8 +7988,26 @@ function registerOfferApiRoutes(app) {
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
     }
-    if (req.path === "/admin/auth/status" || req.path === "/offers/stream" || (req.path === "/scratch/state" || req.path === "/scratch/reveal" || req.path === "/scratch/redeem")) {
+    if (req.path.startsWith("/admin/auth/") || req.path === "/admin/workspace" || req.path === "/admin/media" || req.path === "/offers/redeem" || req.path === "/offers/stream" || (req.path === "/scratch/state" || req.path === "/scratch/reveal" || req.path === "/scratch/redeem")) {
       return next();
+    }
+    if (req.path.startsWith("/admin/") && !/^Bearer\s+\S+$/i.test(req.headers.authorization || "")) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (req.method === "GET" && ["/site/state", "/reviews", "/gallery", "/offers/public"].includes(req.path)) {
+      const db = getFirebaseAdminFirestore();
+      if (db) {
+        void publicSnapshot(db).then((view) => {
+          if (req.path === "/offers/public" && view.offers.some((o) => o.countdownMode === "evergreen_visitor")) {
+            return initializePersistenceStore().then(() => next());
+          }
+          if (req.path !== "/offers/public") {
+            res.setHeader("Vercel-CDN-Cache-Control", "public, s-maxage=30");
+          }
+          publicContext.run(view, () => next());
+        }).catch(() => res.status(503).json({ error: "Database temporarily unavailable.", code: "database_unavailable" }));
+        return;
+      }
     }
     void initializePersistenceStore().then(() => next()).catch((err) => {
       res.status(resolveErrorHttpStatus(err, 503)).json({
@@ -6985,7 +8210,11 @@ data: ${JSON.stringify({ ok: true })}
       return res.status(401).json({ error: "Invalid email address or password." });
     }
     if (isFirebaseTokenVerificationConfigured()) {
-      const fbAdmin = await verifyFirebaseAdminToken(token);
+      let unavailable = false;
+      const fbAdmin = await verifyFirebaseAdminToken(token, () => {
+        unavailable = true;
+      });
+      if (unavailable) return res.status(503).json({ error: "Firestore temporarily unavailable. Check quota before retrying." });
       if (fbAdmin) {
         clearAdminAuthRateLimit(clientIp, fbAdmin.email || emailHint);
         logAdminAuthDiagnostic({
@@ -7064,6 +8293,7 @@ data: ${JSON.stringify({ ok: true })}
   const OFFER_ADMIN_ACTIVITY_COLLECTIONS = /* @__PURE__ */ new Set(["offers", "promotion_settings"]);
   const requireAdminRead = async (req, res, next) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: "Authentication required." });
     }
@@ -7072,6 +8302,7 @@ data: ${JSON.stringify({ ok: true })}
   };
   const requireAdminWrite = async (req, res, next) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: "Authentication required." });
     }
@@ -7083,6 +8314,7 @@ data: ${JSON.stringify({ ok: true })}
   };
   const requireCoreAdminRead = async (req, res, next) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: "Authentication required." });
     }
@@ -7094,6 +8326,7 @@ data: ${JSON.stringify({ ok: true })}
   };
   const requireCoreAdminWrite = async (req, res, next) => {
     const admin = await authenticateAdminRequest(req);
+    if (res.headersSent) return;
     if (!admin) {
       return res.status(401).json({ error: "Authentication required." });
     }
@@ -7103,6 +8336,46 @@ data: ${JSON.stringify({ ok: true })}
     req.admin = admin;
     next();
   };
+  app.post("/api/admin/media", requireCoreAdminWrite, uploadAdminImage);
+  app.get("/api/admin/workspace", requireAdminRead, async (req, res) => {
+    try {
+      const actor = req.admin;
+      await initializePersistenceStore();
+      const common = {
+        offers: { offers: await getAdminAllOffers(), dubaiDate: getDubaiDateIso() },
+        analytics: await getAdminAnalyticsDashboard(),
+        promoSettings: { settings: await getPromotionSettings() }
+      };
+      if (actor.role === "offer_admin") return res.json(common);
+      const store = readLocalStore();
+      const settings = await getWebsiteSettings();
+      const conversations = [...store.supportConversations || []].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const scratch = await getScratchAdminOverview().catch(() => null);
+      return res.json({
+        ...common,
+        scratch,
+        mediaEnabled: actor.role === "super_admin" && uploadsConfigured(),
+        bookings: await getAdminBookingsAndCustomers(),
+        support: await getAdminSupportInquiries(),
+        packages: { packages: await getEffectivePackages() },
+        siteSettings: { settings },
+        notifications: await getAdminNotifications(),
+        revenue: await getAdminRevenueReport(),
+        reviews: await getAdminCustomerReviews(),
+        gallery: { gallery: [...store.galleryItems].sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100)) },
+        payments: { payments: [...store.paymentRecords].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) },
+        logs: { logs: [...store.activityLogs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200) },
+        supportConvs: {
+          conversations,
+          supportOnline: settings.supportOnline !== false,
+          totalUnreadCount: conversations.reduce((n, c) => n + (Number(c.unreadCount) || (c.unreadByAdmin ? 1 : 0)), 0)
+        },
+        dbStatus: { storageMode, firebaseConnected: storageMode === "firestore", lastHydratedAt }
+      });
+    } catch {
+      return res.status(503).json({ error: "Workspace temporarily unavailable. Check Firestore usage and refresh." });
+    }
+  });
   app.get("/api/admin/offers", requireAdminRead, async (_req, res) => {
     try {
       const offers = await getAdminAllOffers();
@@ -8081,9 +9354,14 @@ function generateBookingReference() {
   const randPart = crypto2.randomBytes(6).toString("hex").toUpperCase();
   return `DXB-${datePart}-${randPart}`;
 }
+function assertBookingQuantities(adults = 1, children = 0, older = 0, vehicle = false) {
+  if (![adults, children, older].every((n) => typeof n === "number" && Number.isSafeInteger(n)) || Number(adults) < 1 || Number(children) < 0 || Number(children) > 20 || Number(older) < 0 || Number(older) > 20 || Number(adults) + Number(older) > 40 || typeof vehicle !== "boolean") throw new Error("Invalid guest count or vehicle selection.");
+}
 async function createServerBooking(params) {
   const visitorTimers = params.visitorKey ? await getOrCreateVisitorOfferTimers(params.visitorKey) : {};
   const visitorExpiries = timersToExpiryMap(visitorTimers);
+  assertBookingQuantities(params.adults, params.smallChildren, params.olderChildren, params.privateVehicle);
+  if (String(params.couponCode || "").length > 128) throw new Error("Invalid coupon code.");
   let scratchToRedeem = null;
   return withStoreLock(async () => {
     const effectivePackages = await getEffectivePackages();
@@ -8155,6 +9433,7 @@ async function createServerBooking(params) {
     const effectiveOffers = scratchMatch.offer ? [scratchMatch.offer, ...liveOffers] : liveOffers;
     const pricing = calculateBookingPrice({
       pkg,
+      childPricingDefaults: await getWebsiteSettings(),
       adults,
       children,
       childrenAges,
@@ -8169,8 +9448,11 @@ async function createServerBooking(params) {
     if (pricing.guestLimitError) {
       throw new Error(pricing.guestLimitError);
     }
-    if (cleanCoupon && pricing.couponStatus === "invalid") {
+    if (cleanCoupon && (pricing.couponStatus !== "applied" || pricing.promotionalSavingsAed <= 0)) {
       throw new Error(`Coupon "${cleanCoupon}" is expired, inactive, or not valid for this booking.`);
+    }
+    if (params.offerId && !cleanCoupon && params.offerId !== pricing.appliedOfferId) {
+      throw new Error("Offer is no longer available. Please refresh your booking.");
     }
     const bookingReference = generateBookingReference();
     const shouldRedeemOffer = Boolean(pricing.appliedOfferId && pricing.promotionalSavingsAed > 0);
@@ -9228,9 +10510,6 @@ async function getAdminRevenueReport() {
 }
 
 // src/server/vercel-entry.ts
-function escapeXmlAttr(str) {
-  return str.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
 function isMalformedJsonError(err) {
   return err instanceof SyntaxError && typeof err === "object" && err !== null && "status" in err && err.status === 400 && "body" in err;
 }
@@ -9278,50 +10557,12 @@ async function createVercelApp() {
   });
   app.get("/robots.txt", (req, res) => {
     const siteUrl = getRequestOrigin(req);
-    const sitemapLine = siteUrl ? `
-Sitemap: ${siteUrl}/sitemap.xml
-` : "\n";
     res.setHeader("Cache-Control", "public, max-age=300");
-    res.type("text/plain; charset=utf-8").send(`User-agent: *
-Allow: /
-Disallow: /admin
-Disallow: /admin/
-Disallow: /api/admin/
-${sitemapLine}`);
+    res.type("text/plain; charset=utf-8").send(buildRobotsTxt(siteUrl));
   });
   app.get("/sitemap.xml", (req, res) => {
     const siteUrl = getRequestOrigin(req);
-    const staticEntries = [
-      { path: "/", priority: "1.0" },
-      { path: "/packages", priority: "0.95" },
-      ...SAFARI_PACKAGES.map((p) => ({
-        path: p.routePath,
-        priority: p.category === "safari" ? "0.9" : "0.85"
-      })),
-      { path: "/about", priority: "0.8" },
-      { path: "/gallery", priority: "0.8" },
-      { path: "/reviews", priority: "0.75" },
-      { path: "/faq", priority: "0.8" },
-      { path: "/contact", priority: "0.8" },
-      { path: "/support", priority: "0.75" },
-      { path: "/booking", priority: "0.9" },
-      { path: "/privacy-policy", priority: "0.4" },
-      { path: "/terms", priority: "0.4" },
-      { path: "/cancellation-policy", priority: "0.4" }
-    ];
-    const seen = /* @__PURE__ */ new Set();
-    const urlNodes = staticEntries.filter((entry) => {
-      if (seen.has(entry.path)) return false;
-      seen.add(entry.path);
-      return true;
-    }).map(
-      (entry) => `  <url><loc>${escapeXmlAttr(resolveAbsoluteSiteUrl(entry.path, siteUrl))}</loc><priority>${entry.priority}</priority></url>`
-    ).join("\n");
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urlNodes}
-</urlset>
-`;
+    const xml = buildSitemapXml(siteUrl, SAFARI_PACKAGES);
     res.setHeader("Cache-Control", "public, max-age=300");
     res.type("application/xml; charset=utf-8").send(xml);
   });
